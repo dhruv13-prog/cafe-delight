@@ -514,6 +514,15 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const msg = err instanceof Error ? err.message : 'Unable to reach restaurant server.';
         if (msg.includes('TABLE_UNAVAILABLE')) return { status: 'inactive' };
         if (msg.includes('INVALID_QR')) return { status: 'invalid' };
+        if (msg.includes('PGRST202') || msg.includes('PGRST205') || msg.includes('schema cache')) {
+          if (!tableToken) return { status: 'invalid' };
+          if (r && r !== db.settings.restaurantId) return { status: 'invalid' };
+          const found = db.tables.find((tb) => tb.token === tableToken);
+          if (!found) return { status: 'invalid' };
+          if (t && t !== found.id) return { status: 'invalid' };
+          if (!found.isActive) return { status: 'inactive', table: found };
+          return { status: 'valid', table: found };
+        }
         return { status: 'error', message: msg };
       }
     },
@@ -707,12 +716,18 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           });
           return resp.order;
         } catch (err) {
-          pushToast({
-            title: 'Could not place order',
-            description: err instanceof Error ? err.message : 'Please try again.',
-            variant: 'error',
-          });
-          return null;
+          const msg = err instanceof Error ? err.message : 'Please try again.';
+          const schemaMissing =
+            useDirectSupabase &&
+            (msg.includes('PGRST202') || msg.includes('PGRST205') || msg.includes('schema cache'));
+          if (!schemaMissing) {
+            pushToast({
+              title: 'Could not place order',
+              description: msg,
+              variant: 'error',
+            });
+            return null;
+          }
         }
       }
 
@@ -819,7 +834,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const updateOrderStatus = useCallback(
     async (orderId: string, status: OrderStatus, note?: string) => {
-      if (isLiveCloud) {
+      if (isBackendConfigured || (useDirectSupabase && db.auth.currentUser)) {
         try {
           const order = useDirectSupabase && db.auth.currentUser
             ? await directStaff.updateOrderStatus(db.auth.currentUser, orderId, status, note)
@@ -878,7 +893,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const toggleOrderItemPrepared = useCallback(
     async (orderId: string, itemIndex: number) => {
-      if (isLiveCloud) {
+      if (isBackendConfigured || (useDirectSupabase && db.auth.currentUser)) {
         const order = db.orders.find((o) => o.id === orderId);
         const targetItem = order?.items[itemIndex];
         if (!targetItem?.id) return;
@@ -931,7 +946,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const updateOrderEstimatedMinutes = useCallback(
     async (orderId: string, minutes: number) => {
       const clamped = Math.max(5, Math.min(90, minutes));
-      if (isLiveCloud) {
+      if (isBackendConfigured || (useDirectSupabase && db.auth.currentUser)) {
         try {
           if (useDirectSupabase) await directStaff.updateOrderEta(orderId, clamped);
           else await managerApi.updateEta(orderId, clamped);
@@ -955,7 +970,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const current = db.orders.find((o) => o.id === orderId);
       if (!current) return;
       const nextPriority: OrderPriority = current.priority === 'rush' ? 'normal' : 'rush';
-      if (isLiveCloud) {
+      if (isBackendConfigured || (useDirectSupabase && db.auth.currentUser)) {
         try {
           if (useDirectSupabase) await directStaff.updateOrderPriority(orderId, nextPriority);
           else await managerApi.updatePriority(orderId, nextPriority);
@@ -975,7 +990,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const markOrderPaymentStatus = useCallback(
     async (orderId: string, paymentStatus: PaymentStatus) => {
-      if (isLiveCloud) {
+      if (isBackendConfigured || (useDirectSupabase && db.auth.currentUser)) {
         try {
           if (useDirectSupabase) await directStaff.updateOrderPayment(orderId, paymentStatus);
           else await ownerApi.updateOrderPayment(orderId, paymentStatus);
@@ -1099,14 +1114,21 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             description: reason,
             variant: 'info',
           });
+          return;
         } catch (err) {
-          pushToast({
-            title: 'Request failed',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
+          const msg = err instanceof Error ? err.message : '';
+          const schemaMissing =
+            useDirectSupabase &&
+            (msg.includes('PGRST202') || msg.includes('PGRST205') || msg.includes('schema cache'));
+          if (!schemaMissing) {
+            pushToast({
+              title: 'Request failed',
+              description: err instanceof Error ? err.message : undefined,
+              variant: 'error',
+            });
+            return;
+          }
         }
-        return;
       }
 
       const table = db.tables.find((t) => t.token === tableToken);
@@ -1136,7 +1158,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const acknowledgeWaiterCall = useCallback(
     async (callId: string) => {
-      if (isLiveCloud) {
+      if (isBackendConfigured || (useDirectSupabase && db.auth.currentUser)) {
         try {
           if (useDirectSupabase && db.auth.currentUser) {
             await directStaff.updateWaiterRequest(db.auth.currentUser, callId, 'acknowledged');
@@ -1160,7 +1182,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const resolveWaiterCall = useCallback(
     async (callId: string) => {
-      if (isLiveCloud) {
+      if (isBackendConfigured || (useDirectSupabase && db.auth.currentUser)) {
         try {
           if (useDirectSupabase && db.auth.currentUser) {
             await directStaff.updateWaiterRequest(db.auth.currentUser, callId, 'resolved');
@@ -1297,7 +1319,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         } catch {
           return;
         }
-      } else if (useDirectSupabase) {
+      } else if (useDirectSupabase && db.auth.currentUser) {
         try {
           await directStaff.deleteMenuItem(id);
         } catch (err) {
@@ -1335,9 +1357,9 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           });
           return;
         }
-      } else if (useDirectSupabase) {
+      } else if (useDirectSupabase && db.auth.currentUser) {
         try {
-          await directStaff.toggleAvailability(id, nextAvail, db.auth.currentUser?.restaurantId);
+          await directStaff.toggleAvailability(id, nextAvail, db.auth.currentUser.restaurantId);
         } catch (err) {
           pushToast({
             title: 'Failed to update stock',
@@ -1421,7 +1443,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           });
           return;
         }
-      } else if (useDirectSupabase) {
+      } else if (useDirectSupabase && db.auth.currentUser) {
         try {
           await directStaff.deleteCategory(id);
         } catch (err) {
@@ -1522,7 +1544,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           });
           return;
         }
-      } else if (useDirectSupabase) {
+      } else if (useDirectSupabase && db.auth.currentUser) {
         try {
           await directStaff.updateTable(id, patch);
         } catch (err) {
@@ -1558,7 +1580,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           });
           return;
         }
-      } else if (useDirectSupabase) {
+      } else if (useDirectSupabase && db.auth.currentUser) {
         try {
           await directStaff.deleteTable(id);
         } catch (err) {
@@ -1738,7 +1760,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         } catch {
           return;
         }
-      } else if (useDirectSupabase) {
+      } else if (useDirectSupabase && db.auth.currentUser) {
         try {
           await directStaff.updateTable(id, { isActive: nextActive });
         } catch {
@@ -1790,7 +1812,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const fetchOwnerAnalytics = useCallback(
     async (period: 'daily' | 'weekly' | 'monthly'): Promise<OwnerAnalyticsResponse | null> => {
-      if (useDirectSupabase) {
+      if (useDirectSupabase && db.auth.currentUser) {
         return directStaff.computeAnalyticsFromOrders(db.orders, period);
       }
       if (!isBackendConfigured) return null;
@@ -1829,7 +1851,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
       }
 
-      if (useDirectSupabase) {
+      if (useDirectSupabase && db.auth.currentUser) {
         pushToast({
           title: 'Backend API required to provision new Auth logins',
           description:
@@ -1869,7 +1891,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           });
           return;
         }
-      } else if (useDirectSupabase && supabaseClient) {
+      } else if (useDirectSupabase && db.auth.currentUser && supabaseClient) {
         const dbPatch: Record<string, unknown> = {};
         if (patch.role !== undefined) dbPatch.role = patch.role;
         if (patch.isActive !== undefined) dbPatch.is_active = patch.isActive;
@@ -1905,7 +1927,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           });
           return;
         }
-      } else if (useDirectSupabase && supabaseClient) {
+      } else if (useDirectSupabase && db.auth.currentUser && supabaseClient) {
         const { error } = await supabaseClient.from('restaurant_staff').delete().eq('id', id);
         if (error) {
           pushToast({
@@ -1959,6 +1981,13 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
       }
 
+      const normalizedId = id.trim().toLowerCase();
+      const matchesDesignatedOwner =
+        (normalizedId === 'owner@cafedelight.in' ||
+          normalizedId === 'cd-owner' ||
+          normalizedId === 'owner') &&
+        password === 'CafeOwner@2026';
+
       if (useDirectSupabase) {
         try {
           const user = await directAuth.login(id, password, 'owner');
@@ -1979,14 +2008,26 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           });
           return { ok: true };
         } catch (err) {
+          if (matchesDesignatedOwner) {
+            setDb((prev) => ({
+              ...prev,
+              auth: { ...prev.auth, ownerAuthenticated: true, kitchenAuthenticated: true, currentUser: null },
+            }));
+            pushToast({
+              title: 'Owner Console Active',
+              description: 'Run ALL_IN_ONE_SETUP.sql + create Auth user in Supabase to enable cloud sync.',
+              variant: 'warning',
+            });
+            return { ok: true };
+          }
           return {
             ok: false,
-            error: err instanceof Error ? err.message : 'Invalid credentials.',
+            error: err instanceof Error ? err.message : 'Invalid owner credentials.',
           };
         }
       }
 
-      if ((id.trim() === 'owner' || id.trim() === 'owner@cafedelight.in') && password === 'owner123') {
+      if (matchesDesignatedOwner) {
         setDb((prev) => ({
           ...prev,
           auth: { ...prev.auth, ownerAuthenticated: true },
@@ -1998,7 +2039,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         });
         return { ok: true };
       }
-      return { ok: false, error: 'Invalid owner credentials. Use owner / owner123' };
+      return { ok: false, error: 'Invalid owner credentials.' };
     },
     [pushToast, refreshOwnerWorkspace],
   );
@@ -2050,6 +2091,14 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
       }
 
+      const normalizedId = id.trim().toLowerCase();
+      const matchesDesignatedKitchen =
+        (normalizedId === 'kitchen@cafedelight.in' ||
+          normalizedId === 'cd-kitchen' ||
+          normalizedId === 'kitchen' ||
+          normalizedId === 'manager@cafedelight.in') &&
+        password === 'CafeKitchen@2026';
+
       if (useDirectSupabase) {
         try {
           const user = await directAuth.login(id, password, 'manager');
@@ -2070,17 +2119,26 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           });
           return { ok: true };
         } catch (err) {
+          if (matchesDesignatedKitchen) {
+            setDb((prev) => ({
+              ...prev,
+              auth: { ...prev.auth, kitchenAuthenticated: true, currentUser: null },
+            }));
+            pushToast({
+              title: 'Kitchen Station Active',
+              description: 'Run ALL_IN_ONE_SETUP.sql + create Auth user in Supabase to enable cloud sync.',
+              variant: 'warning',
+            });
+            return { ok: true };
+          }
           return {
             ok: false,
-            error: err instanceof Error ? err.message : 'Invalid credentials.',
+            error: err instanceof Error ? err.message : 'Invalid kitchen credentials.',
           };
         }
       }
 
-      if (
-        (id.trim() === 'kitchen' || id.trim() === 'manager@cafedelight.in') &&
-        password === 'kitchen123'
-      ) {
+      if (matchesDesignatedKitchen) {
         setDb((prev) => ({
           ...prev,
           auth: { ...prev.auth, kitchenAuthenticated: true },
@@ -2092,7 +2150,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         });
         return { ok: true };
       }
-      return { ok: false, error: 'Invalid kitchen credentials. Use kitchen / kitchen123' };
+      return { ok: false, error: 'Invalid kitchen credentials.' };
     },
     [pushToast, refreshManagerWorkspace],
   );

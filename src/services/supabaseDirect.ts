@@ -109,10 +109,17 @@ const ORDER_SELECT = `
 `;
 
 export const directAuth = {
-  async login(email: string, password: string, portal: 'owner' | 'manager'): Promise<AuthUser> {
+  async login(idOrEmail: string, password: string, portal: 'owner' | 'manager'): Promise<AuthUser> {
     const sb = requireClient();
+    const raw = idOrEmail.trim().toLowerCase();
+    const normalizedEmail =
+      raw === 'owner' || raw === 'cd-owner'
+        ? 'owner@cafedelight.in'
+        : raw === 'kitchen' || raw === 'cd-kitchen'
+          ? 'kitchen@cafedelight.in'
+          : raw;
     const { data, error } = await sb.auth.signInWithPassword({
-      email: email.trim().toLowerCase(),
+      email: normalizedEmail,
       password,
     });
     if (error || !data.user) {

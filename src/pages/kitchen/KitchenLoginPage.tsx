@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, ChefHat, Lock, Sparkles } from 'lucide-react';
+import { ArrowLeft, ChefHat, Lock } from 'lucide-react';
 import { useTadkaStore } from '../../context/TadkaStoreContext';
 import { TadkaLogo } from '../../components/brand/TadkaLogo';
 
@@ -64,13 +64,14 @@ export const KitchenLoginPage: React.FC = () => {
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           <div>
             <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-400">
-              {isLiveBackend ? 'Manager Email' : 'Kitchen Staff ID'}
+              {isLiveBackend ? 'Kitchen Manager ID or Email' : 'Kitchen Staff ID'}
             </label>
             <input
-              type={isLiveBackend ? 'email' : 'text'}
+              type="text"
               value={id}
               onChange={(e) => setId(e.target.value)}
-              placeholder={isLiveBackend ? 'manager@cafedelight.in' : 'kitchen'}
+              placeholder="Enter kitchen ID or email"
+              autoComplete="username"
               required
               className="w-full rounded-xl border border-white/15 bg-charcoal-950 px-4 py-3 text-sm text-white placeholder:text-stone-600 focus:border-amber-400 focus:outline-none"
             />
@@ -105,32 +106,6 @@ export const KitchenLoginPage: React.FC = () => {
             {submitting ? 'Signing In...' : 'Enter Kitchen Station'}
           </button>
         </form>
-
-        {!isLiveBackend && (
-          <div className="mt-6 rounded-2xl border border-white/10 bg-charcoal-950/70 p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-xs">
-                <p className="font-bold text-amber-300 flex items-center gap-1">
-                  <Sparkles className="h-3.5 w-3.5" /> Demo Credentials
-                </p>
-                <p className="mt-1 font-mono text-stone-300">
-                  ID: <span className="text-white">kitchen</span> • Pass:{' '}
-                  <span className="text-white">kitchen123</span>
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setId('kitchen');
-                  setPassword('kitchen123');
-                }}
-                className="shrink-0 rounded-lg border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25"
-              >
-                Auto-Fill
-              </button>
-            </div>
-          </div>
-        )}
       </div>
 
       <p className="text-center text-xs text-stone-500">

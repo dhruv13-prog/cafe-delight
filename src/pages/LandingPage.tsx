@@ -78,7 +78,7 @@ export const LandingPage: React.FC = () => {
             </h1>
 
             <p className="max-w-2xl text-base sm:text-lg text-cream-200/80 leading-relaxed">
-              Tadka Table unifies contactless 3D QR table ordering, a high-speed Kitchen Display System, and commercial restaurant intelligence—built for modern cafes like{' '}
+              Tadka Table unifies contactless QR table ordering, a high-speed Kitchen Display System, and commercial restaurant intelligence—built for modern cafes like{' '}
               <strong className="text-cream-50">{db.settings.name}</strong>.
             </p>
 
@@ -145,7 +145,7 @@ export const LandingPage: React.FC = () => {
                 <div className="absolute bottom-3 left-3 right-3 flex items-end justify-between">
                   <div>
                     <p className="text-[11px] font-bold uppercase tracking-widest text-amber-300">
-                      3D Interactive Hero
+                      Instant QR Menu
                     </p>
                     <p className="font-display text-lg font-bold text-cream-50">
                       Truffle Gold Brioche Burger
@@ -203,7 +203,7 @@ export const LandingPage: React.FC = () => {
                 1. Customer Ordering
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-stone-500">
-                Cinematic interactive 3D burger hero, curated 7-category digital menu, dish customisations, instant cart, and live 5-stage kitchen tracker.
+                Curated 7-category digital menu, dish customisations, instant cart, waiter call, and live 5-stage kitchen tracker.
               </p>
 
               <div className="mt-5">
@@ -255,13 +255,9 @@ export const LandingPage: React.FC = () => {
                 High-contrast dark charcoal display engineered for kitchen speed: live timers, rush priorities, order status columns, and simulated incoming tickets.
               </p>
 
-              <div className="mt-5 rounded-2xl border border-white/10 bg-white/5 p-3.5 text-xs space-y-1">
-                <p className="text-stone-400 font-semibold uppercase tracking-wider text-[10px]">
-                  Demo Kitchen Credentials
-                </p>
-                <p className="font-mono text-amber-300">
-                  ID: <span className="text-white">kitchen</span> &nbsp;|&nbsp; Password:{' '}
-                  <span className="text-white">kitchen123</span>
+              <div className="mt-5 rounded-2xl border border-white/10 bg-white/5 p-3.5 text-xs">
+                <p className="text-stone-300 font-medium">
+                  Role-isolated staff authentication required to manage kitchen tickets.
                 </p>
               </div>
             </div>
@@ -293,13 +289,9 @@ export const LandingPage: React.FC = () => {
                 Executive command center for Cafe Delight: live revenue &amp; order charts, menu editor, table QR generator, printable receipts, and analytics.
               </p>
 
-              <div className="mt-5 rounded-2xl border border-stone-200 bg-cream-50 p-3.5 text-xs space-y-1">
-                <p className="text-stone-500 font-semibold uppercase tracking-wider text-[10px]">
-                  Demo Owner Credentials
-                </p>
-                <p className="font-mono text-forest-900 font-semibold">
-                  ID: <span className="text-charcoal-950">owner</span> &nbsp;|&nbsp; Password:{' '}
-                  <span className="text-charcoal-950">owner123</span>
+              <div className="mt-5 rounded-2xl border border-stone-200 bg-cream-50 p-3.5 text-xs">
+                <p className="text-stone-600 font-medium">
+                  Protected owner console for menu, table QR management, billing, and analytics.
                 </p>
               </div>
             </div>

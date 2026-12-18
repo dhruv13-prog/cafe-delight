@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ArrowLeft, BarChart3, Lock, Sparkles } from 'lucide-react';
+import { ArrowLeft, BarChart3, Lock } from 'lucide-react';
 import { useTadkaStore } from '../../context/TadkaStoreContext';
 import { TadkaLogo } from '../../components/brand/TadkaLogo';
 
@@ -65,13 +65,14 @@ export const OwnerLoginPage: React.FC = () => {
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           <div>
             <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
-              {isLiveBackend ? 'Owner Email' : 'Owner ID'}
+              {isLiveBackend ? 'Owner ID or Email' : 'Owner ID'}
             </label>
             <input
-              type={isLiveBackend ? 'email' : 'text'}
+              type="text"
               value={id}
               onChange={(e) => setId(e.target.value)}
-              placeholder={isLiveBackend ? 'owner@cafedelight.in' : 'owner'}
+              placeholder="Enter owner ID or email"
+              autoComplete="username"
               required
               className="w-full rounded-xl border border-stone-200 bg-stone-50 px-4 py-3 text-sm focus:border-forest-800 focus:bg-white focus:outline-none"
             />
@@ -106,32 +107,6 @@ export const OwnerLoginPage: React.FC = () => {
             {submitting ? 'Signing In...' : 'Access Owner Dashboard'}
           </button>
         </form>
-
-        {!isLiveBackend && (
-          <div className="mt-6 rounded-2xl border border-forest-800/15 bg-forest-900/5 p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-xs">
-                <p className="font-bold text-forest-900 flex items-center gap-1">
-                  <Sparkles className="h-3.5 w-3.5 text-amber-600" /> Demo Credentials
-                </p>
-                <p className="mt-1 font-mono text-stone-600">
-                  ID: <span className="font-bold text-charcoal-950">owner</span> • Pass:{' '}
-                  <span className="font-bold text-charcoal-950">owner123</span>
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setId('owner');
-                  setPassword('owner123');
-                }}
-                className="shrink-0 rounded-lg bg-forest-900 px-3 py-1.5 text-xs font-bold text-cream-50 hover:bg-forest-800"
-              >
-                Auto-Fill
-              </button>
-            </div>
-          </div>
-        )}
       </div>
 
       <p className="text-center text-xs text-stone-400">
