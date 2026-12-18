@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -10,7 +10,7 @@ import {
   Trash2,
   Utensils,
 } from 'lucide-react';
-import { useTadkaStore } from '../../context/TadkaStoreContext';
+import { type CustomerQrLookupState, useTadkaStore } from '../../context/TadkaStoreContext';
 import type { OrderType, PaymentMethod } from '../../types/domain';
 import { formatCurrency } from '../../utils/formatters';
 import { CafeDelightLogo } from '../../components/brand/CafeDelightLogo';
@@ -28,39 +28,72 @@ export const CustomerCartPage: React.FC = () => {
   const navigate = useNavigate();
   const {
     db,
+    isLiveBackend,
+    resolveAndLoadCustomerQr,
     getCartForTable,
     updateCartQuantity,
     removeCartItem,
     placeOrder,
   } = useTadkaStore();
 
-  const validation = useMemo(
-    () => validateTableQr(db, tableToken, searchParams),
-    [db, tableToken, searchParams],
+  const [qrState, setQrState] = useState<CustomerQrLookupState>(() =>
+    isLiveBackend ? { status: 'loading' } : validateTableQr(db, tableToken, searchParams),
   );
-  const tableInfo = validation.status === 'valid' ? validation.table : null;
-  const tableNumber = tableInfo?.number ?? 0;
-  const formattedTableNum = String(tableNumber).padStart(2, '0');
-  const cart = getCartForTable(tableToken);
-
   const [customerName, setCustomerName] = useState('');
   const [orderType, setOrderType] = useState<OrderType>('Dine-In');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI');
   const [kitchenNotes, setKitchenNotes] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  if (validation.status === 'invalid') {
+  // Stable idempotency key per checkout attempt to prevent duplicate orders on double-tap
+  const idempotencyKeyRef = useRef(
+    `qr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  );
+
+  const queryR = searchParams.get('r');
+  const queryT = searchParams.get('t');
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isLiveBackend) {
+      setQrState(validateTableQr(db, tableToken, searchParams));
+      return;
+    }
+    setQrState({ status: 'loading' });
+    void resolveAndLoadCustomerQr(tableToken, queryR, queryT).then((res) => {
+      if (!cancelled) setQrState(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isLiveBackend, tableToken, queryR, queryT]);
+
+  if (qrState.status === 'loading') {
+    return (
+      <div className="min-h-screen bg-cream-50 flex flex-col items-center justify-center p-6">
+        <div className="h-9 w-9 animate-spin rounded-full border-4 border-forest-800 border-t-transparent" />
+        <p className="mt-3 text-xs font-semibold text-stone-500">Loading your table cart...</p>
+      </div>
+    );
+  }
+
+  if (qrState.status === 'invalid' || qrState.status === 'error') {
     return <TableQrValidationView reason="invalid" restaurantName={db.settings.name} />;
   }
 
-  if (validation.status === 'inactive') {
+  if (qrState.status === 'inactive') {
     return (
       <TableQrValidationView
         reason="inactive"
         restaurantName={db.settings.name}
-        tableLabel={validation.table.label}
+        tableLabel={qrState.table?.label}
       />
     );
   }
+
+  const tableNumber = qrState.table.number;
+  const formattedTableNum = String(tableNumber).padStart(2, '0');
+  const cart = getCartForTable(tableToken);
 
   const subtotal = cart.reduce(
     (sum, line) =>
@@ -70,19 +103,29 @@ export const CustomerCartPage: React.FC = () => {
     0,
   );
   const taxAmount = Math.round((subtotal * db.settings.taxRatePercent) / 100);
-  const total = subtotal + taxAmount;
+  const serviceChargePercent = db.settings.serviceChargePercent ?? 0;
+  const serviceChargeAmount = Math.round((subtotal * serviceChargePercent) / 100);
+  const total = subtotal + taxAmount + serviceChargeAmount;
 
-  const handleCheckout = (e: React.FormEvent) => {
+  const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
-    const order = placeOrder({
-      tableToken,
-      customerName,
-      orderType,
-      paymentMethod,
-      notes: kitchenNotes,
-    });
-    if (order) {
-      navigate(`/menu/${tableToken}/orders${location.search}`);
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      const order = await placeOrder({
+        tableToken,
+        customerName,
+        orderType,
+        paymentMethod,
+        notes: kitchenNotes,
+        idempotencyKey: idempotencyKeyRef.current,
+      });
+      if (order) {
+        idempotencyKeyRef.current = `qr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        navigate(`/menu/${tableToken}/orders${location.search}`);
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -106,7 +149,7 @@ export const CustomerCartPage: React.FC = () => {
       <main className="mx-auto max-w-4xl px-4 pt-8 sm:px-6">
         <h1 className="font-display text-3xl font-bold text-espresso-950">Your Table Cart</h1>
         <p className="mt-1 text-sm text-stone-500">
-          Review items below — your order is sent directly to our kitchen line.
+          Review items below — prices and taxes are verified directly with our kitchen system.
         </p>
 
         {cart.length === 0 ? (
@@ -122,7 +165,7 @@ export const CustomerCartPage: React.FC = () => {
               to={`/menu/${tableToken}${location.search}`}
               className="mt-6 inline-flex items-center gap-2 rounded-full bg-forest-900 px-6 py-3 text-sm font-bold text-cream-50 hover:bg-forest-800"
             >
-              Browse Cafe Delight Menu
+              Browse {db.settings.name} Menu
             </Link>
           </div>
         ) : (
@@ -207,7 +250,7 @@ export const CustomerCartPage: React.FC = () => {
                       type="text"
                       value={customerName}
                       onChange={(e) => setCustomerName(e.target.value)}
-                      placeholder={`Table ${tableNumber} Guest`}
+                      placeholder={`Table ${formattedTableNum} Guest`}
                       className="w-full rounded-xl border border-stone-200 bg-cream-50/50 px-3.5 py-2.5 text-sm focus:border-forest-800 focus:outline-none"
                     />
                   </div>
@@ -268,6 +311,14 @@ export const CustomerCartPage: React.FC = () => {
                       {formatCurrency(taxAmount, db.settings.currencySymbol)}
                     </span>
                   </div>
+                  {serviceChargeAmount > 0 && (
+                    <div className="flex justify-between text-stone-600">
+                      <span>Service Charge ({serviceChargePercent}%)</span>
+                      <span className="font-semibold text-charcoal-950">
+                        {formatCurrency(serviceChargeAmount, db.settings.currencySymbol)}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="mt-4 flex items-center justify-between text-lg font-extrabold text-espresso-950">
@@ -299,10 +350,13 @@ export const CustomerCartPage: React.FC = () => {
 
                 <button
                   type="submit"
-                  className="mt-6 flex w-full items-center justify-center gap-2 rounded-2xl bg-forest-900 py-4 text-sm font-bold text-cream-50 shadow-xl shadow-forest-950/20 transition hover:bg-forest-800"
+                  disabled={isSubmitting}
+                  className="mt-6 flex w-full items-center justify-center gap-2 rounded-2xl bg-forest-900 py-4 text-sm font-bold text-cream-50 shadow-xl shadow-forest-950/20 transition hover:bg-forest-800 disabled:opacity-60"
                 >
                   <CheckCircle2 className="h-4 w-4 text-amber-300" />
-                  Place Order • {formatCurrency(total, db.settings.currencySymbol)}
+                  {isSubmitting
+                    ? 'Sending to Kitchen...'
+                    : `Place Order • ${formatCurrency(total, db.settings.currencySymbol)}`}
                 </button>
               </div>
             </div>
@@ -312,4 +366,3 @@ export const CustomerCartPage: React.FC = () => {
     </div>
   );
 };
-

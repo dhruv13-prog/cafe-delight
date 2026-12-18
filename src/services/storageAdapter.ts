@@ -56,14 +56,22 @@ function migrateTablesAndLinks(
 
   const findTableByNumber = (num: number) => tables.find((t) => t.number === num);
 
+  const legacyStatusMap: Record<string, Order['status']> = {
+    received: 'new',
+    queued: 'accepted',
+    cooking: 'preparing',
+  };
+
   const orders: Order[] = (Array.isArray(parsed.orders) ? parsed.orders : fallback.orders).map(
     (o) => {
       const remapped = oldTokenToNew.get(o.tableToken);
       const matchedTable = remapped
         ? { token: remapped.token, id: remapped.id }
         : findTableByNumber(o.tableNumber);
+      const normalizedStatus = legacyStatusMap[o.status] ?? o.status;
       return {
         ...o,
+        status: normalizedStatus,
         restaurantId: o.restaurantId || settings.restaurantId,
         tableId: o.tableId || matchedTable?.id || `tbl-${o.tableNumber}`,
         tableToken: remapped?.token || o.tableToken,

@@ -1,11 +1,9 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  ArrowDown,
   BellRing,
   ChevronRight,
   Info,
-  Layers,
   Leaf,
   Plus,
   ReceiptText,
@@ -19,7 +17,6 @@ import { useTadkaStore } from '../../context/TadkaStoreContext';
 import { MENU_CATEGORIES, type MenuCategory, type MenuItem } from '../../types/domain';
 import { formatCurrency } from '../../utils/formatters';
 import { CafeDelightLogo } from '../../components/brand/CafeDelightLogo';
-import { BurgerHeroFallback } from '../../components/customer/BurgerHeroFallback';
 import { MenuItemModal } from '../../components/customer/MenuItemModal';
 import { WaiterCallModal } from '../../components/customer/WaiterCallModal';
 import { RestaurantInfoModal } from '../../components/customer/RestaurantInfoModal';
@@ -27,43 +24,71 @@ import {
   TableQrValidationView,
   validateTableQr,
 } from '../../components/customer/TableQrValidationView';
-
-const BurgerHero3D = lazy(() => import('../../components/customer/BurgerHero3D'));
-
-const HERO_INGREDIENTS = [
-  { key: 'bun', label: 'Glazed Sesame Brioche' },
-  { key: 'lettuce', label: 'Crisp Oakleaf Lettuce' },
-  { key: 'tomato', label: 'Heirloom Tomato' },
-  { key: 'cheese', label: 'Aged Cheddar Melt' },
-  { key: 'sauce', label: 'Black Truffle Aioli' },
-  { key: 'patty', label: 'Flame-Seared Patty' },
-];
+import { type CustomerQrLookupState } from '../../context/TadkaStoreContext';
+import { supabaseClient } from '../../services/supabaseClient';
 
 export const CustomerMenuPage: React.FC = () => {
   const { tableToken = '' } = useParams();
   const [searchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const { db, getCartForTable, addToCart, requestWaiter } = useTadkaStore();
+  const {
+    db,
+    isLiveBackend,
+    resolveAndLoadCustomerQr,
+    getCartForTable,
+    addToCart,
+    requestWaiter,
+  } = useTadkaStore();
 
-  const [exploded, setExploded] = useState(true);
-  const [scrollProgress, setScrollProgress] = useState(0);
-  const [activeHighlight, setActiveHighlight] = useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<'All' | MenuCategory>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [vegOnly, setVegOnly] = useState(false);
   const [activeItem, setActiveItem] = useState<MenuItem | null>(null);
   const [waiterOpen, setWaiterOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [qrState, setQrState] = useState<CustomerQrLookupState>(() =>
+    isLiveBackend ? { status: 'loading' } : validateTableQr(db, tableToken, searchParams),
+  );
 
   const menuRef = useRef<HTMLElement>(null);
   const specialsRef = useRef<HTMLElement>(null);
 
-  const validation = useMemo(
-    () => validateTableQr(db, tableToken, searchParams),
-    [db, tableToken, searchParams],
-  );
-  const tableInfo = validation.status === 'valid' ? validation.table : null;
+  const queryR = searchParams.get('r');
+  const queryT = searchParams.get('t');
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isLiveBackend) {
+      setQrState(validateTableQr(db, tableToken, searchParams));
+      return;
+    }
+    setQrState({ status: 'loading' });
+    void resolveAndLoadCustomerQr(tableToken, queryR, queryT).then((res) => {
+      if (!cancelled) setQrState(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isLiveBackend, tableToken, queryR, queryT]);
+
+  // Realtime menu availability updates when connected to Supabase
+  useEffect(() => {
+    if (!isLiveBackend || !supabaseClient || qrState.status !== 'valid') return;
+    const restUuid = db.settings.restaurantUuid;
+    if (!restUuid) return;
+    const ch = supabaseClient
+      .channel(`restaurant:${restUuid}`)
+      .on('broadcast', { event: 'menu:updated' }, () => {
+        void resolveAndLoadCustomerQr(tableToken, queryR, queryT);
+      })
+      .subscribe();
+    return () => {
+      void supabaseClient?.removeChannel(ch);
+    };
+  }, [isLiveBackend, qrState.status, db.settings.restaurantUuid, tableToken, queryR, queryT, resolveAndLoadCustomerQr]);
+
+  const tableInfo = qrState.status === 'valid' ? qrState.table : null;
   const tableNumber = tableInfo?.number ?? 0;
   const formattedTableNum = String(tableNumber).padStart(2, '0');
   const cart = getCartForTable(tableToken);
@@ -75,17 +100,10 @@ export const CustomerMenuPage: React.FC = () => {
   );
 
   const activeOrdersCount = db.orders.filter(
-    (o) => o.tableToken === tableToken && o.status !== 'served',
+    (o) =>
+      (o.tableToken === tableToken || (tableInfo && o.tableId === tableInfo.id)) &&
+      !['completed', 'cancelled'].includes(o.status),
   ).length;
-
-  useEffect(() => {
-    const onScroll = () => {
-      const progress = Math.min(1, window.scrollY / Math.max(400, window.innerHeight * 0.85));
-      setScrollProgress(progress);
-    };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
 
   const specialsAndPopular = useMemo(
     () => db.menuItems.filter((m) => m.available && (m.isSpecialOffer || m.isBestseller)).slice(0, 6),
@@ -108,11 +126,29 @@ export const CustomerMenuPage: React.FC = () => {
     });
   }, [db.menuItems, selectedCategory, vegOnly, searchQuery]);
 
+  const categoryList = useMemo(() => {
+    if (db.categories && db.categories.length > 0) {
+      return db.categories.map((c) => c.name as MenuCategory);
+    }
+    return MENU_CATEGORIES;
+  }, [db.categories]);
+
   const scrollToSection = (ref: React.RefObject<HTMLElement | null>) => {
     ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  if (validation.status === 'invalid') {
+  if (qrState.status === 'loading') {
+    return (
+      <div className="min-h-screen bg-espresso-950 text-cream-50 flex flex-col items-center justify-center p-6">
+        <div className="h-10 w-10 animate-spin rounded-full border-4 border-amber-400 border-t-transparent" />
+        <p className="mt-4 text-sm font-semibold text-amber-200">
+          Verifying table QR session...
+        </p>
+      </div>
+    );
+  }
+
+  if (qrState.status === 'invalid' || qrState.status === 'error') {
     return (
       <TableQrValidationView
         reason="invalid"
@@ -121,12 +157,12 @@ export const CustomerMenuPage: React.FC = () => {
     );
   }
 
-  if (validation.status === 'inactive') {
+  if (qrState.status === 'inactive') {
     return (
       <TableQrValidationView
         reason="inactive"
         restaurantName={db.settings.name}
-        tableLabel={validation.table.label}
+        tableLabel={qrState.table?.label}
       />
     );
   }
@@ -134,22 +170,13 @@ export const CustomerMenuPage: React.FC = () => {
   return (
     <div className="min-h-screen bg-cream-50 text-charcoal-950 pb-28">
       {/* ===================================================================== */}
-      {/* CINEMATIC 3D BURGER HERO SECTION (Warm Golden-Orange + Dark Chocolate) */}
+      {/* CLEAN RESTAURANT HEADER & TABLE WELCOME BANNER (Fast QR Ordering)    */}
       {/* ===================================================================== */}
-      <section className="relative min-h-[94vh] overflow-hidden bg-gradient-to-br from-espresso-950 via-espresso-900 to-[#2b170b] text-cream-50">
-        {/* Ambient Studio Light Gradients */}
-        <div className="pointer-events-none absolute -top-28 -left-24 h-[460px] w-[460px] rounded-full bg-amber-500/20 blur-[120px]" />
-        <div className="pointer-events-none absolute -bottom-32 right-0 h-[520px] w-[520px] rounded-full bg-orange-500/15 blur-[130px]" />
-        <div
-          className="pointer-events-none absolute inset-0 opacity-[0.04]"
-          style={{
-            backgroundImage:
-              'radial-gradient(circle at 1px 1px, #f5b041 1px, transparent 0)',
-            backgroundSize: '28px 28px',
-          }}
-        />
+      <section className="relative overflow-hidden bg-gradient-to-br from-espresso-950 via-espresso-900 to-[#2b170b] text-cream-50">
+        <div className="pointer-events-none absolute -top-24 -left-20 h-72 w-72 rounded-full bg-amber-500/15 blur-[100px]" />
+        <div className="pointer-events-none absolute -bottom-24 right-0 h-80 w-80 rounded-full bg-orange-500/10 blur-[110px]" />
 
-        {/* Hero Navigation */}
+        {/* Header Navigation */}
         <header className="relative z-20 mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-8">
           <div className="flex items-center gap-3">
             <CafeDelightLogo variant="light" name={db.settings.name} />
@@ -207,63 +234,33 @@ export const CustomerMenuPage: React.FC = () => {
           </nav>
         </header>
 
-        {/* Mobile Table Badge */}
-        <div className="relative z-20 mx-auto flex max-w-7xl items-center justify-between px-4 sm:px-8 md:hidden">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-500/10 px-3 py-1 text-[11px] font-semibold text-amber-200">
-            {db.settings.name} • Table {formattedTableNum}
-          </span>
-        </div>
+        {/* Compact Table Welcome Banner */}
+        <div className="relative z-10 mx-auto max-w-7xl px-4 pt-3 pb-10 sm:px-8 sm:pt-5 sm:pb-12">
+          <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
+            <div className="max-w-2xl space-y-4">
+              <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/35 bg-amber-500/10 px-3.5 py-1 text-xs font-semibold tracking-widest uppercase text-amber-300">
+                <Sparkles className="h-3.5 w-3.5" />
+                {db.settings.name} • Table {formattedTableNum}
+                {tableInfo?.zone ? ` • ${tableInfo.zone}` : ''}
+              </div>
 
-        {/* Hero Split Composition */}
-        <div className="relative z-10 mx-auto grid max-w-7xl grid-cols-1 items-center gap-6 px-4 pt-4 pb-16 sm:px-8 lg:grid-cols-12 lg:gap-8 lg:pt-6">
-          {/* Copy Column */}
-          <motion.div
-            initial={{ opacity: 0, y: 24 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.7 }}
-            className="order-2 lg:order-1 lg:col-span-6 space-y-6 text-center lg:text-left"
-          >
-            <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/35 bg-amber-500/10 px-4 py-1.5 text-xs font-semibold tracking-widest uppercase text-amber-300">
-              <Sparkles className="h-3.5 w-3.5" />
-              {db.settings.name} • Table {formattedTableNum}
+              <h1 className="font-display text-3xl font-bold tracking-tight text-cream-50 sm:text-5xl leading-[1.08]">
+                GOOD FOOD.{' '}
+                <span className="bg-gradient-to-r from-amber-300 via-amber-400 to-orange-400 bg-clip-text text-transparent">
+                  GREAT MOMENTS.
+                </span>
+              </h1>
+
+              <p className="text-sm sm:text-base text-cream-200/85 leading-relaxed">
+                {db.settings.tagline} Browse the live menu below and send your order straight to our kitchen—no sign-in required.
+              </p>
             </div>
 
-            <h1 className="font-display text-4xl font-bold tracking-tight text-cream-50 sm:text-5xl xl:text-6xl leading-[1.05]">
-              GOOD FOOD.
-              <span className="mt-1 block bg-gradient-to-r from-amber-300 via-amber-400 to-orange-400 bg-clip-text text-transparent">
-                GREAT MOMENTS.
-              </span>
-            </h1>
-
-            <p className="mx-auto max-w-lg text-base sm:text-lg text-cream-200/85 font-normal leading-relaxed lg:mx-0">
-              {db.settings.tagline} Hand-crafted brioche burgers, wood-fired sourdough, and single-origin roasts delivered straight to your table.
-            </p>
-
-            {/* Interactive Layer Inspector Chips (Desktop + Tablet) */}
-            <div className="flex flex-wrap items-center justify-center gap-2 lg:justify-start">
-              {HERO_INGREDIENTS.map((ing) => (
-                <button
-                  key={ing.key}
-                  type="button"
-                  onMouseEnter={() => setActiveHighlight(ing.key)}
-                  onMouseLeave={() => setActiveHighlight(null)}
-                  onClick={() => setActiveHighlight((p) => (p === ing.key ? null : ing.key))}
-                  className={`rounded-full border px-3 py-1 text-[11px] font-medium transition ${activeHighlight === ing.key
-                      ? 'border-amber-300 bg-amber-400/25 text-amber-200'
-                      : 'border-cream-100/15 bg-white/5 text-cream-200/75 hover:border-amber-400/40'
-                    }`}
-                >
-                  {ing.label}
-                </button>
-              ))}
-            </div>
-
-            {/* CTAs */}
-            <div className="flex flex-wrap items-center justify-center gap-4 pt-2 lg:justify-start">
+            <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 onClick={() => scrollToSection(menuRef)}
-                className="inline-flex items-center gap-2.5 rounded-full bg-gradient-to-r from-amber-gold to-amber-warm px-7 py-3.5 text-sm font-extrabold text-espresso-950 shadow-[0_14px_34px_-8px_rgba(245,176,65,0.55)] transition hover:scale-[1.02] active:scale-[0.99]"
+                className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-gold to-amber-warm px-6 py-3 text-sm font-extrabold text-espresso-950 shadow-[0_12px_28px_-8px_rgba(245,176,65,0.5)] transition hover:scale-[1.02] active:scale-[0.99]"
               >
                 Explore Menu
                 <ChevronRight className="h-4 w-4" />
@@ -272,49 +269,13 @@ export const CustomerMenuPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => scrollToSection(specialsRef)}
-                className="inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-white/5 px-6 py-3.5 text-sm font-semibold text-cream-50 backdrop-blur-md transition hover:border-amber-300 hover:bg-white/10"
+                className="inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-white/5 px-5 py-3 text-sm font-semibold text-cream-50 backdrop-blur-md transition hover:border-amber-300 hover:bg-white/10"
               >
                 Our Specials
               </button>
             </div>
-          </motion.div>
-
-          {/* 3D Interactive Burger Visual Column */}
-          <div className="order-1 lg:order-2 lg:col-span-6 relative">
-            <Suspense fallback={<BurgerHeroFallback exploded={exploded} />}>
-              <BurgerHero3D
-                exploded={exploded}
-                scrollProgress={scrollProgress}
-                activeHighlight={activeHighlight}
-              />
-            </Suspense>
-
-            {/* Interactive Explode / Assemble Control */}
-            <div className="mt-1 flex items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => setExploded((prev) => !prev)}
-                className="inline-flex items-center gap-2 rounded-full border border-amber-400/35 bg-espresso-950/75 px-4 py-1.5 text-xs font-semibold text-amber-200 backdrop-blur-md transition hover:border-amber-300 hover:bg-espresso-900"
-              >
-                <Layers className="h-3.5 w-3.5 text-amber-400" />
-                {exploded ? 'Assemble Signature Burger' : 'Explode 3D Layers'}
-              </button>
-              <span className="hidden sm:inline text-[11px] text-cream-200/55">
-                Move cursor or scroll to interact
-              </span>
-            </div>
           </div>
         </div>
-
-        {/* Subtle Scroll Indicator */}
-        <button
-          type="button"
-          onClick={() => scrollToSection(specialsRef)}
-          className="absolute bottom-5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 text-[11px] font-medium tracking-widest uppercase text-amber-200/70 hover:text-amber-200 transition"
-        >
-          <span>Scroll to Order</span>
-          <ArrowDown className="h-4 w-4 animate-bounce" />
-        </button>
       </section>
 
       {/* ===================================================================== */}
@@ -441,7 +402,7 @@ export const CustomerMenuPage: React.FC = () => {
             >
               All Dishes ({db.menuItems.length})
             </button>
-            {MENU_CATEGORIES.map((cat) => (
+            {categoryList.map((cat) => (
               <button
                 key={cat}
                 type="button"
@@ -612,7 +573,7 @@ export const CustomerMenuPage: React.FC = () => {
         open={waiterOpen}
         tableNumber={tableNumber}
         onClose={() => setWaiterOpen(false)}
-        onSubmit={(reason) => requestWaiter(tableToken, reason)}
+        onSubmit={(reason, reqType) => void requestWaiter(tableToken, reason, reqType)}
       />
 
       <RestaurantInfoModal

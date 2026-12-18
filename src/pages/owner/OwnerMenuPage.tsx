@@ -12,12 +12,21 @@ export const OwnerMenuPage: React.FC = () => {
     updateMenuItem,
     deleteMenuItem,
     toggleMenuItemAvailability,
+    addCategory,
+    deleteCategory,
   } = useTadkaStore();
 
   const [categoryFilter, setCategoryFilter] = useState<'All' | MenuCategory>('All');
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<MenuItem | null>(null);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [showCatManager, setShowCatManager] = useState(false);
+
+  const categories =
+    db.categories && db.categories.length > 0
+      ? db.categories.map((c) => c.name as MenuCategory)
+      : MENU_CATEGORIES;
 
   const filtered = useMemo(() => {
     return db.menuItems.filter((item) => {
@@ -42,17 +51,76 @@ export const OwnerMenuPage: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setEditingItem(null);
-            setModalOpen(true);
-          }}
-          className="inline-flex items-center gap-2 rounded-xl bg-forest-900 px-5 py-2.5 text-xs font-bold text-cream-50 shadow-sm hover:bg-forest-800"
-        >
-          <Plus className="h-4 w-4" /> Add Menu Item
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setShowCatManager((v) => !v)}
+            className="rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-xs font-bold text-charcoal-900 hover:border-forest-800"
+          >
+            Manage Categories
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEditingItem(null);
+              setModalOpen(true);
+            }}
+            className="inline-flex items-center gap-2 rounded-xl bg-forest-900 px-5 py-2.5 text-xs font-bold text-cream-50 shadow-sm hover:bg-forest-800"
+          >
+            <Plus className="h-4 w-4" /> Add Menu Item
+          </button>
+        </div>
       </div>
+
+      {showCatManager && (
+        <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-forest-900">
+              Menu Categories
+            </h2>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={newCategoryName}
+                onChange={(e) => setNewCategoryName(e.target.value)}
+                placeholder="New category name..."
+                className="rounded-xl border border-stone-200 px-3 py-1.5 text-xs focus:border-forest-800 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!newCategoryName.trim()) return;
+                  void addCategory(newCategoryName.trim());
+                  setNewCategoryName('');
+                }}
+                className="rounded-xl bg-forest-900 px-3.5 py-1.5 text-xs font-bold text-cream-50"
+              >
+                Add
+              </button>
+            </div>
+          </div>
+          {db.categories && db.categories.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {db.categories.map((cat) => (
+                <span
+                  key={cat.id}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-3 py-1 text-xs font-semibold"
+                >
+                  {cat.name}
+                  <button
+                    type="button"
+                    onClick={() => void deleteCategory(cat.id)}
+                    className="text-stone-400 hover:text-rose-600"
+                    title="Delete empty category"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
@@ -67,7 +135,7 @@ export const OwnerMenuPage: React.FC = () => {
           >
             All ({db.menuItems.length})
           </button>
-          {MENU_CATEGORIES.map((cat) => (
+          {categories.map((cat) => (
             <button
               key={cat}
               type="button"

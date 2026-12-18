@@ -102,6 +102,7 @@ export function createSeedDatabase(): TadkaDatabase {
       email: 'hello@cafedelight.in',
       openingHours: '08:30 AM – 11:30 PM (Mon–Sun)',
       taxRatePercent: 5,
+      serviceChargePercent: 0,
       currencySymbol: '₹',
       gstNumber: '29AABCC4821K1Z5',
       wifiPassword: 'Delight@Roast26',
@@ -565,7 +566,7 @@ export function createSeedDatabase(): TadkaDatabase {
         tableToken: byNum(2).token,
         customerName: 'Aarav Mehta',
         orderType: 'Dine-In',
-        status: 'received',
+        status: 'new',
         priority: 'rush',
         items: [
           {
@@ -610,7 +611,7 @@ export function createSeedDatabase(): TadkaDatabase {
         tableToken: byNum(5).token,
         customerName: 'Nisha Kapoor',
         orderType: 'Dine-In',
-        status: 'queued',
+        status: 'accepted',
         priority: 'normal',
         items: [
           {
@@ -647,7 +648,7 @@ export function createSeedDatabase(): TadkaDatabase {
         tableToken: byNum(1).token,
         customerName: 'Rohan & Diya',
         orderType: 'Dine-In',
-        status: 'cooking',
+        status: 'preparing',
         priority: 'rush',
         items: [
           {
@@ -722,7 +723,7 @@ export function createSeedDatabase(): TadkaDatabase {
         tableToken: byNum(4).token,
         customerName: 'Ananya Rao',
         orderType: 'Dine-In',
-        status: 'served',
+        status: 'completed',
         priority: 'normal',
         items: [
           {
@@ -766,7 +767,7 @@ export function createSeedDatabase(): TadkaDatabase {
         tableToken: byNum(2).token,
         customerName: 'Kabir Malhotra',
         orderType: 'Takeaway',
-        status: 'served',
+        status: 'completed',
         priority: 'normal',
         items: [
           {
@@ -803,7 +804,7 @@ export function createSeedDatabase(): TadkaDatabase {
         tableToken: byNum(6).token,
         customerName: 'Meera Iyer',
         orderType: 'Dine-In',
-        status: 'served',
+        status: 'completed',
         priority: 'normal',
         items: [
           {

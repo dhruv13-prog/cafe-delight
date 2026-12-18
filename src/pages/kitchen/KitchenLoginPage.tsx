@@ -5,12 +5,13 @@ import { useTadkaStore } from '../../context/TadkaStoreContext';
 import { TadkaLogo } from '../../components/brand/TadkaLogo';
 
 export const KitchenLoginPage: React.FC = () => {
-  const { db, loginKitchen } = useTadkaStore();
+  const { db, isLiveBackend, loginKitchen } = useTadkaStore();
   const navigate = useNavigate();
 
   const [id, setId] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (db.auth.kitchenAuthenticated) {
@@ -18,13 +19,19 @@ export const KitchenLoginPage: React.FC = () => {
     }
   }, [db.auth.kitchenAuthenticated, navigate]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (loginKitchen(id, password)) {
-      navigate('/kitchen');
-    } else {
-      setError('Invalid kitchen credentials. Use kitchen / kitchen123');
+    setSubmitting(true);
+    try {
+      const res = await loginKitchen(id, password);
+      if (res.ok) {
+        navigate('/kitchen');
+      } else {
+        setError(res.error || 'Invalid credentials.');
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -46,22 +53,24 @@ export const KitchenLoginPage: React.FC = () => {
         </div>
 
         <h1 className="mt-5 font-display text-3xl font-bold text-cream-50">
-          Kitchen Display Login
+          Kitchen &amp; Manager Login
         </h1>
         <p className="mt-1.5 text-sm text-stone-400">
-          Station #1 — {db.settings.name}. Kitchen staff have access strictly to live order preparation controls.
+          {isLiveBackend
+            ? `Sign in with your ${db.settings.name} staff email and password.`
+            : `Station #1 — ${db.settings.name}. Kitchen staff have access strictly to live order preparation controls.`}
         </p>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           <div>
             <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-400">
-              Kitchen Staff ID
+              {isLiveBackend ? 'Manager Email' : 'Kitchen Staff ID'}
             </label>
             <input
-              type="text"
+              type={isLiveBackend ? 'email' : 'text'}
               value={id}
               onChange={(e) => setId(e.target.value)}
-              placeholder="kitchen"
+              placeholder={isLiveBackend ? 'manager@cafedelight.in' : 'kitchen'}
               required
               className="w-full rounded-xl border border-white/15 bg-charcoal-950 px-4 py-3 text-sm text-white placeholder:text-stone-600 focus:border-amber-400 focus:outline-none"
             />
@@ -69,7 +78,7 @@ export const KitchenLoginPage: React.FC = () => {
 
           <div>
             <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-400">
-              Station Password
+              Password
             </label>
             <input
               type="password"
@@ -89,35 +98,39 @@ export const KitchenLoginPage: React.FC = () => {
 
           <button
             type="submit"
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-gold py-3.5 text-sm font-extrabold text-espresso-950 shadow-lg hover:bg-amber-warm transition"
+            disabled={submitting}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-gold py-3.5 text-sm font-extrabold text-espresso-950 shadow-lg hover:bg-amber-warm transition disabled:opacity-60"
           >
-            <Lock className="h-4 w-4" /> Enter Kitchen Station
+            <Lock className="h-4 w-4" />
+            {submitting ? 'Signing In...' : 'Enter Kitchen Station'}
           </button>
         </form>
 
-        <div className="mt-6 rounded-2xl border border-white/10 bg-charcoal-950/70 p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-xs">
-              <p className="font-bold text-amber-300 flex items-center gap-1">
-                <Sparkles className="h-3.5 w-3.5" /> Demo Credentials
-              </p>
-              <p className="mt-1 font-mono text-stone-300">
-                ID: <span className="text-white">kitchen</span> • Pass:{' '}
-                <span className="text-white">kitchen123</span>
-              </p>
+        {!isLiveBackend && (
+          <div className="mt-6 rounded-2xl border border-white/10 bg-charcoal-950/70 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs">
+                <p className="font-bold text-amber-300 flex items-center gap-1">
+                  <Sparkles className="h-3.5 w-3.5" /> Demo Credentials
+                </p>
+                <p className="mt-1 font-mono text-stone-300">
+                  ID: <span className="text-white">kitchen</span> • Pass:{' '}
+                  <span className="text-white">kitchen123</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setId('kitchen');
+                  setPassword('kitchen123');
+                }}
+                className="shrink-0 rounded-lg border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25"
+              >
+                Auto-Fill
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setId('kitchen');
-                setPassword('kitchen123');
-              }}
-              className="shrink-0 rounded-lg border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25"
-            >
-              Auto-Fill
-            </button>
           </div>
-        </div>
+        )}
       </div>
 
       <p className="text-center text-xs text-stone-500">
@@ -126,4 +139,3 @@ export const KitchenLoginPage: React.FC = () => {
     </div>
   );
 };
-

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -20,6 +20,7 @@ import {
   MONTHLY_REVENUE_SERIES,
   WEEKLY_REVENUE_SERIES,
 } from '../../services/seedData';
+import type { OwnerAnalyticsResponse } from '../../types/domain';
 import { formatCurrency } from '../../utils/formatters';
 
 type Period = 'daily' | 'weekly' | 'monthly';
@@ -27,10 +28,21 @@ type Period = 'daily' | 'weekly' | 'monthly';
 const PIE_COLORS = ['#113226', '#e59a2d', '#277156', '#78350f'];
 
 export const OwnerAnalyticsPage: React.FC = () => {
-  const { db } = useTadkaStore();
+  const { db, isLiveBackend, fetchOwnerAnalytics } = useTadkaStore();
   const [period, setPeriod] = useState<Period>('weekly');
+  const [liveData, setLiveData] = useState<OwnerAnalyticsResponse | null>(null);
+
+  useEffect(() => {
+    if (!isLiveBackend) return;
+    void fetchOwnerAnalytics(period).then((res) => {
+      if (res) setLiveData(res);
+    });
+  }, [isLiveBackend, period, fetchOwnerAnalytics, db.orders.length]);
 
   const chartData = useMemo(() => {
+    if (isLiveBackend && liveData) {
+      return liveData.series;
+    }
     if (period === 'daily') {
       return DAILY_REVENUE_SERIES.map((d) => ({
         label: d.day,
@@ -50,37 +62,57 @@ export const OwnerAnalyticsPage: React.FC = () => {
       revenue: m.revenue,
       orders: m.orders,
     }));
-  }, [period]);
+  }, [isLiveBackend, liveData, period]);
 
   const paymentBreakdown = useMemo(() => {
+    if (isLiveBackend && liveData) return liveData.paymentBreakdown;
     const map = new Map<string, number>();
-    db.orders.forEach((o) => {
-      map.set(o.paymentMethod, (map.get(o.paymentMethod) ?? 0) + o.total);
-    });
+    db.orders
+      .filter((o) => o.status !== 'cancelled')
+      .forEach((o) => {
+        map.set(o.paymentMethod, (map.get(o.paymentMethod) ?? 0) + o.total);
+      });
     return Array.from(map.entries()).map(([name, value]) => ({ name, value }));
-  }, [db.orders]);
+  }, [isLiveBackend, liveData, db.orders]);
 
   const bestSelling = useMemo(() => {
+    if (isLiveBackend && liveData) return liveData.bestSelling;
     const qtyMap = new Map<string, { name: string; qty: number; rev: number }>();
-    db.orders.forEach((o) =>
-      o.items.forEach((i) => {
-        const prev = qtyMap.get(i.menuItemId) ?? { name: i.name, qty: 0, rev: 0 };
-        qtyMap.set(i.menuItemId, {
-          name: i.name,
-          qty: prev.qty + i.quantity,
-          rev: prev.rev + i.quantity * i.unitPrice,
-        });
-      }),
-    );
+    db.orders
+      .filter((o) => o.status !== 'cancelled')
+      .forEach((o) =>
+        o.items.forEach((i) => {
+          const prev = qtyMap.get(i.menuItemId) ?? { name: i.name, qty: 0, rev: 0 };
+          qtyMap.set(i.menuItemId, {
+            name: i.name,
+            qty: prev.qty + i.quantity,
+            rev: prev.rev + i.quantity * i.unitPrice,
+          });
+        }),
+      );
     return Array.from(qtyMap.values())
       .sort((a, b) => b.rev - a.rev)
       .slice(0, 6);
-  }, [db.orders]);
+  }, [isLiveBackend, liveData, db.orders]);
 
-  const avgOrderValue = useMemo(() => {
-    if (db.orders.length === 0) return 0;
-    return Math.round(db.orders.reduce((s, o) => s + o.total, 0) / db.orders.length);
-  }, [db.orders]);
+  const nonCancelled = db.orders.filter((o) => o.status !== 'cancelled');
+  const avgOrderValue = isLiveBackend && liveData
+    ? liveData.summary.avgOrderValue
+    : nonCancelled.length === 0
+      ? 0
+      : Math.round(nonCancelled.reduce((s, o) => s + o.total, 0) / nonCancelled.length);
+
+  const totalRev = isLiveBackend && liveData
+    ? liveData.summary.totalRevenue
+    : nonCancelled.reduce((s, o) => s + o.total, 0);
+
+  const completedCnt = isLiveBackend && liveData
+    ? liveData.summary.completedOrders
+    : db.orders.filter((o) => o.status === 'completed' || o.status === 'served').length;
+
+  const cancelledCnt = isLiveBackend && liveData
+    ? liveData.summary.cancelledOrders
+    : db.orders.filter((o) => o.status === 'cancelled').length;
 
   return (
     <div className="space-y-6">
@@ -120,20 +152,26 @@ export const OwnerAnalyticsPage: React.FC = () => {
             {formatCurrency(avgOrderValue, db.settings.currencySymbol)}
           </p>
           <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-forest-800">
-            <TrendingUp className="h-3.5 w-3.5" /> +12.4% with customisations
+            <TrendingUp className="h-3.5 w-3.5" /> Server-verified order totals
           </p>
         </div>
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
-          <p className="text-xs font-semibold text-stone-500">Monthly Run Rate</p>
+          <p className="text-xs font-semibold text-stone-500">Total Verified Sales</p>
           <p className="mt-2 text-2xl font-extrabold text-forest-900">
-            {formatCurrency(2385000, db.settings.currencySymbol)}
+            {formatCurrency(totalRev, db.settings.currencySymbol)}
           </p>
-          <p className="mt-1 text-xs text-stone-500">2,810 orders projected this month</p>
+          <p className="mt-1 text-xs text-stone-500">
+            {completedCnt} completed • {cancelledCnt} cancelled
+          </p>
         </div>
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
-          <p className="text-xs font-semibold text-stone-500">Peak Service Window</p>
-          <p className="mt-2 text-2xl font-extrabold text-amber-700">7:30 PM – 10:00 PM</p>
-          <p className="mt-1 text-xs text-stone-500">Sat &amp; Sun drive 41% of weekly revenue</p>
+          <p className="text-xs font-semibold text-stone-500">Orders Breakdown</p>
+          <p className="mt-2 text-2xl font-extrabold text-amber-700">
+            {isLiveBackend && liveData ? liveData.summary.totalOrders : db.orders.length} Orders
+          </p>
+          <p className="mt-1 text-xs text-stone-500">
+            {isLiveBackend && liveData ? liveData.summary.activeOrders : db.orders.filter((o) => !['completed', 'cancelled'].includes(o.status)).length} active in kitchen right now
+          </p>
         </div>
       </div>
 
@@ -169,7 +207,7 @@ export const OwnerAnalyticsPage: React.FC = () => {
 
         <div className="rounded-2xl border border-stone-200 bg-white p-5 lg:col-span-4">
           <h2 className="font-bold text-charcoal-950">Payment Mix</h2>
-          <p className="mb-4 text-xs text-stone-500">Live session share by tender</p>
+          <p className="mb-4 text-xs text-stone-500">Revenue share by payment method</p>
           <div className="h-56 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
@@ -221,7 +259,7 @@ export const OwnerAnalyticsPage: React.FC = () => {
         </div>
 
         <div className="rounded-2xl border border-stone-200 bg-white p-5 lg:col-span-6">
-          <h2 className="font-bold text-charcoal-950">Best-Selling Products (Live Orders)</h2>
+          <h2 className="font-bold text-charcoal-950">Best-Selling Products</h2>
           <div className="mt-4 space-y-3">
             {bestSelling.map((prod, idx) => (
               <div
@@ -248,4 +286,3 @@ export const OwnerAnalyticsPage: React.FC = () => {
     </div>
   );
 };
-

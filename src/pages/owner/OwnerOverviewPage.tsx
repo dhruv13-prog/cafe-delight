@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Area,
@@ -20,54 +20,89 @@ import {
 } from 'lucide-react';
 import { useTadkaStore } from '../../context/TadkaStoreContext';
 import { DAILY_REVENUE_SERIES } from '../../services/seedData';
+import type { OwnerAnalyticsResponse } from '../../types/domain';
 import { formatClockTime, formatCurrency } from '../../utils/formatters';
 
 export const OwnerOverviewPage: React.FC = () => {
-  const { db } = useTadkaStore();
+  const { db, isLiveBackend, fetchOwnerAnalytics } = useTadkaStore();
+  const [liveAnalytics, setLiveAnalytics] = useState<OwnerAnalyticsResponse | null>(null);
+
+  useEffect(() => {
+    if (!isLiveBackend) return;
+    void fetchOwnerAnalytics('daily').then((res) => {
+      if (res) setLiveAnalytics(res);
+    });
+  }, [isLiveBackend, fetchOwnerAnalytics, db.orders.length]);
 
   const liveOrdersRevenue = useMemo(
-    () => db.orders.reduce((sum, o) => sum + o.total, 0),
+    () => db.orders.filter((o) => o.status !== 'cancelled').reduce((sum, o) => sum + o.total, 0),
     [db.orders],
   );
-  const totalRevenue = 42850 + liveOrdersRevenue;
-  const totalOrders = 138 + db.orders.length;
+  const totalRevenue = isLiveBackend
+    ? (liveAnalytics?.summary.totalRevenue ?? liveOrdersRevenue)
+    : 42850 + liveOrdersRevenue;
+  const totalOrders = isLiveBackend
+    ? (liveAnalytics?.summary.totalOrders ?? db.orders.length)
+    : 138 + db.orders.length;
+  const activeOrdersCount = db.orders.filter(
+    (o) => !['completed', 'cancelled'].includes(o.status),
+  ).length;
   const occupiedTables = db.tables.filter((t) => t.status === 'occupied').length;
+
+  const chartSeries = useMemo(() => {
+    if (isLiveBackend && liveAnalytics) {
+      return liveAnalytics.series.map((s) => ({
+        day: s.label,
+        revenue: s.revenue,
+        orders: s.orders,
+      }));
+    }
+    return DAILY_REVENUE_SERIES;
+  }, [isLiveBackend, liveAnalytics]);
 
   const popularMenuItems = useMemo(() => {
     const counts = new Map<string, number>();
-    db.orders.forEach((o) =>
-      o.items.forEach((i) => {
-        counts.set(i.menuItemId, (counts.get(i.menuItemId) ?? 0) + i.quantity);
-      }),
-    );
+    db.orders
+      .filter((o) => o.status !== 'cancelled')
+      .forEach((o) =>
+        o.items.forEach((i) => {
+          counts.set(i.menuItemId, (counts.get(i.menuItemId) ?? 0) + i.quantity);
+        }),
+      );
     return [...db.menuItems]
       .sort((a, b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0))
       .slice(0, 5)
       .map((item, idx) => ({
         ...item,
-        soldCount: (counts.get(item.id) ?? 0) + (24 - idx * 3),
+        soldCount: isLiveBackend
+          ? (counts.get(item.id) ?? 0)
+          : (counts.get(item.id) ?? 0) + (24 - idx * 3),
       }));
-  }, [db.menuItems, db.orders]);
+  }, [db.menuItems, db.orders, isLiveBackend]);
 
   const kpis = [
     {
-      label: 'Total Revenue (Today)',
+      label: isLiveBackend ? 'Total Revenue' : 'Total Revenue (Today)',
       value: formatCurrency(totalRevenue, db.settings.currencySymbol),
-      trend: '+18.4% vs yesterday',
+      trend: isLiveBackend
+        ? `${liveAnalytics?.summary.completedOrders ?? 0} completed • ${liveAnalytics?.summary.cancelledOrders ?? 0} cancelled`
+        : '+18.4% vs yesterday',
       icon: IndianRupee,
       accent: 'bg-forest-900 text-amber-300',
     },
     {
       label: 'Total Orders',
       value: String(totalOrders),
-      trend: `${db.orders.filter((o) => o.status !== 'served').length} active in kitchen`,
+      trend: `${activeOrdersCount} active in kitchen`,
       icon: ShoppingBag,
       accent: 'bg-amber-500/15 text-amber-700',
     },
     {
-      label: 'Total Customers',
-      value: String(db.customers.length + 114),
-      trend: '68% repeat cafe guests',
+      label: isLiveBackend ? 'Avg Order Value' : 'Total Customers',
+      value: isLiveBackend
+        ? formatCurrency(liveAnalytics?.summary.avgOrderValue ?? 0, db.settings.currencySymbol)
+        : String(db.customers.length + 114),
+      trend: isLiveBackend ? 'Computed from verified orders' : '68% repeat cafe guests',
       icon: Users,
       accent: 'bg-emerald-500/15 text-emerald-800',
     },
@@ -138,12 +173,12 @@ export const OwnerOverviewPage: React.FC = () => {
               <p className="text-xs text-stone-500">Today&apos;s dine-in &amp; takeaway revenue flow</p>
             </div>
             <span className="rounded-full bg-forest-900/10 px-3 py-1 text-xs font-bold text-forest-900">
-              Live Day
+              {isLiveBackend ? 'PostgreSQL Live' : 'Live Day'}
             </span>
           </div>
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={DAILY_REVENUE_SERIES}>
+              <AreaChart data={chartSeries}>
                 <defs>
                   <linearGradient id="forestGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#184535" stopOpacity={0.32} />
@@ -179,7 +214,7 @@ export const OwnerOverviewPage: React.FC = () => {
           </div>
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={DAILY_REVENUE_SERIES}>
+              <BarChart data={chartSeries}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e7e5e4" vertical={false} />
                 <XAxis dataKey="day" tick={{ fontSize: 12, fill: '#78716c' }} axisLine={false} tickLine={false} />
                 <YAxis tick={{ fontSize: 12, fill: '#78716c' }} axisLine={false} tickLine={false} />
@@ -278,7 +313,7 @@ export const OwnerOverviewPage: React.FC = () => {
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-bold text-charcoal-950">{item.name}</p>
                   <p className="text-xs text-stone-500">
-                    {item.category} • {item.soldCount} orders today
+                    {item.category} • {item.soldCount} ordered
                   </p>
                 </div>
                 <span className="font-mono text-xs font-bold text-forest-900">
@@ -292,4 +327,3 @@ export const OwnerOverviewPage: React.FC = () => {
     </div>
   );
 };
-

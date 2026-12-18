@@ -83,6 +83,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               {formatCurrency(order.taxAmount, settings.currencySymbol)}
             </span>
           </div>
+          {(order.serviceChargeAmount ?? 0) > 0 && (
+            <div className="flex justify-between text-stone-600">
+              <span>Service Charge ({settings.serviceChargePercent ?? 0}%)</span>
+              <span className="font-mono">
+                {formatCurrency(order.serviceChargeAmount ?? 0, settings.currencySymbol)}
+              </span>
+            </div>
+          )}
           <div className="flex justify-between pt-2 border-t border-stone-200 text-base font-extrabold text-espresso-950">
             <span>Grand Total</span>
             <span className="font-mono">

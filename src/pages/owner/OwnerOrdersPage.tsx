@@ -50,7 +50,7 @@ export const OwnerOrdersPage: React.FC = () => {
 
       {/* Status Filter Pills */}
       <div className="flex flex-wrap gap-2">
-        {(['all', 'received', 'queued', 'cooking', 'ready', 'served'] as const).map((s) => (
+        {(['all', 'new', 'accepted', 'preparing', 'ready', 'served', 'completed', 'cancelled'] as const).map((s) => (
           <button
             key={s}
             type="button"
@@ -141,11 +141,13 @@ export const OwnerOrdersPage: React.FC = () => {
                       }
                       className="rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-bold capitalize text-charcoal-900"
                     >
-                      <option value="received">Received</option>
-                      <option value="queued">Queued</option>
-                      <option value="cooking">Cooking</option>
+                      <option value="new">New</option>
+                      <option value="accepted">Accepted</option>
+                      <option value="preparing">Preparing</option>
                       <option value="ready">Ready</option>
                       <option value="served">Served</option>
+                      <option value="completed">Completed</option>
+                      <option value="cancelled">Cancelled</option>
                     </select>
                   </td>
                   <td className="px-5 py-4 text-right">

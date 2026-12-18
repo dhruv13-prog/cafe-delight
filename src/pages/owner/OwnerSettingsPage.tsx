@@ -12,6 +12,7 @@ export const OwnerSettingsPage: React.FC = () => {
     updateSettings({
       ...form,
       taxRatePercent: Math.max(0, Number(form.taxRatePercent) || 0),
+      serviceChargePercent: Math.max(0, Number(form.serviceChargePercent) || 0),
     });
   };
 
@@ -129,21 +130,39 @@ export const OwnerSettingsPage: React.FC = () => {
             />
           </div>
 
-          <div>
-            <label className="mb-1.5 block text-xs font-bold text-stone-600">
-              Tax Rate (% GST)
-            </label>
-            <input
-              type="number"
-              min={0}
-              max={30}
-              step={0.5}
-              value={form.taxRatePercent}
-              onChange={(e) =>
-                setForm({ ...form, taxRatePercent: Number(e.target.value) })
-              }
-              className="w-full rounded-xl border border-stone-200 px-3.5 py-2.5 text-sm focus:border-forest-800 focus:outline-none"
-            />
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1.5 block text-xs font-bold text-stone-600">
+                Tax Rate (% GST)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={35}
+                step={0.5}
+                value={form.taxRatePercent}
+                onChange={(e) =>
+                  setForm({ ...form, taxRatePercent: Number(e.target.value) })
+                }
+                className="w-full rounded-xl border border-stone-200 px-3.5 py-2.5 text-sm focus:border-forest-800 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-bold text-stone-600">
+                Service Charge (%)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={25}
+                step={0.5}
+                value={form.serviceChargePercent ?? 0}
+                onChange={(e) =>
+                  setForm({ ...form, serviceChargePercent: Number(e.target.value) })
+                }
+                className="w-full rounded-xl border border-stone-200 px-3.5 py-2.5 text-sm focus:border-forest-800 focus:outline-none"
+              />
+            </div>
           </div>
 
           <div>

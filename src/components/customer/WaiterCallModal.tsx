@@ -2,18 +2,20 @@ import React, { useState } from 'react';
 import { BellRing, Check, Utensils, Droplets, Receipt, MessageSquare, X } from 'lucide-react';
 import { motion } from 'framer-motion';
 
+type RequestType = 'water' | 'cutlery' | 'bill' | 'waiter';
+
 interface WaiterCallModalProps {
   open: boolean;
   tableNumber: number;
   onClose: () => void;
-  onSubmit: (reason: string) => void;
+  onSubmit: (reason: string, requestType: RequestType) => void;
 }
 
-const QUICK_REASONS = [
-  { label: 'Water Refill', icon: Droplets },
-  { label: 'Extra Cutlery & Napkins', icon: Utensils },
-  { label: 'Request Printed Bill', icon: Receipt },
-  { label: 'Speak with Server', icon: MessageSquare },
+const QUICK_REASONS: { label: string; type: RequestType; icon: React.ComponentType<{ className?: string }> }[] = [
+  { label: 'Water Refill', type: 'water', icon: Droplets },
+  { label: 'Extra Cutlery & Napkins', type: 'cutlery', icon: Utensils },
+  { label: 'Request Printed / UPI Bill', type: 'bill', icon: Receipt },
+  { label: 'Speak with Server', type: 'waiter', icon: MessageSquare },
 ];
 
 export const WaiterCallModal: React.FC<WaiterCallModalProps> = ({
@@ -22,15 +24,17 @@ export const WaiterCallModal: React.FC<WaiterCallModalProps> = ({
   onClose,
   onSubmit,
 }) => {
-  const [selected, setSelected] = useState('Water Refill');
+  const [selected, setSelected] = useState(QUICK_REASONS[0]);
   const [customNote, setCustomNote] = useState('');
 
   if (!open) return null;
 
   const handleConfirm = (e: React.FormEvent) => {
     e.preventDefault();
-    const reason = customNote.trim() ? `${selected}: ${customNote.trim()}` : selected;
-    onSubmit(reason);
+    const reason = customNote.trim()
+      ? `${selected.label}: ${customNote.trim()}`
+      : selected.label;
+    onSubmit(reason, selected.type);
     setCustomNote('');
     onClose();
   };
@@ -51,7 +55,7 @@ export const WaiterCallModal: React.FC<WaiterCallModalProps> = ({
             </div>
             <div>
               <h3 className="font-display text-xl font-bold text-espresso-950">
-                Table {tableNumber} Service
+                Table {String(tableNumber).padStart(2, '0')} Service
               </h3>
               <p className="text-xs text-stone-500">
                 A Cafe Delight host will be right with you.
@@ -68,21 +72,21 @@ export const WaiterCallModal: React.FC<WaiterCallModalProps> = ({
         </div>
 
         <div className="mt-5 grid grid-cols-2 gap-2.5">
-          {QUICK_REASONS.map(({ label, icon: Icon }) => {
-            const active = selected === label;
+          {QUICK_REASONS.map((item) => {
+            const Icon = item.icon;
+            const active = selected.label === item.label;
             return (
               <button
-                key={label}
+                key={item.label}
                 type="button"
-                onClick={() => setSelected(label)}
-                className={`flex items-center gap-2.5 rounded-2xl border p-3 text-left text-xs font-semibold transition ${
-                  active
+                onClick={() => setSelected(item)}
+                className={`flex items-center gap-2.5 rounded-2xl border p-3 text-left text-xs font-semibold transition ${active
                     ? 'border-forest-800 bg-forest-900 text-cream-50 shadow-md'
                     : 'border-stone-200 bg-white text-charcoal-900 hover:border-amber-400'
-                }`}
+                  }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
-                <span className="leading-snug">{label}</span>
+                <span className="leading-snug">{item.label}</span>
               </button>
             );
           })}
@@ -111,4 +115,3 @@ export const WaiterCallModal: React.FC<WaiterCallModalProps> = ({
     </div>
   );
 };
-

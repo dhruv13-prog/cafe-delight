@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -7,11 +7,13 @@ import {
   ChefHat,
   Clock,
   Flame,
+  Receipt,
   ReceiptText,
   Sparkles,
   UtensilsCrossed,
+  XCircle,
 } from 'lucide-react';
-import { useTadkaStore } from '../../context/TadkaStoreContext';
+import { type CustomerQrLookupState, useTadkaStore } from '../../context/TadkaStoreContext';
 import type { OrderStatus } from '../../types/domain';
 import { formatClockTime, formatCurrency, formatTimeAgo } from '../../utils/formatters';
 import { CafeDelightLogo } from '../../components/brand/CafeDelightLogo';
@@ -20,50 +22,119 @@ import {
   TableQrValidationView,
   validateTableQr,
 } from '../../components/customer/TableQrValidationView';
+import { supabaseClient } from '../../services/supabaseClient';
 
-const STAGES: { status: OrderStatus; label: string; desc: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { status: 'received', label: 'Received', desc: 'Order sent to kitchen', icon: ReceiptText },
-  { status: 'queued', label: 'Queued', desc: 'Accepted by chef', icon: Clock },
-  { status: 'cooking', label: 'Cooking', desc: 'Freshly preparing', icon: Flame },
-  { status: 'ready', label: 'Ready', desc: 'Plated & ready to serve', icon: ChefHat },
-  { status: 'served', label: 'Served', desc: 'Enjoy your meal!', icon: CheckCircle2 },
+const STAGES: {
+  status: OrderStatus;
+  label: string;
+  desc: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { status: 'new', label: 'New', desc: 'Order received', icon: ReceiptText },
+  { status: 'accepted', label: 'Accepted', desc: 'Confirmed by chef', icon: Clock },
+  { status: 'preparing', label: 'Preparing', desc: 'Cooking fresh', icon: Flame },
+  { status: 'ready', label: 'Ready', desc: 'Plated & ready', icon: ChefHat },
+  { status: 'served', label: 'Served', desc: 'On your table', icon: UtensilsCrossed },
+  { status: 'completed', label: 'Completed', desc: 'Thank you!', icon: CheckCircle2 },
 ];
 
 export const CustomerOrdersPage: React.FC = () => {
   const { tableToken = '' } = useParams();
   const [searchParams] = useSearchParams();
   const location = useLocation();
-  const { db, requestWaiter } = useTadkaStore();
-  const [waiterOpen, setWaiterOpen] = useState(false);
+  const {
+    db,
+    isLiveBackend,
+    resolveAndLoadCustomerQr,
+    refreshCustomerOrders,
+    requestWaiter,
+  } = useTadkaStore();
 
-  const validation = useMemo(
-    () => validateTableQr(db, tableToken, searchParams),
-    [db, tableToken, searchParams],
+  const [waiterOpen, setWaiterOpen] = useState(false);
+  const [qrState, setQrState] = useState<CustomerQrLookupState>(() =>
+    isLiveBackend ? { status: 'loading' } : validateTableQr(db, tableToken, searchParams),
   );
 
-  if (validation.status === 'invalid') {
+  const queryR = searchParams.get('r');
+  const queryT = searchParams.get('t');
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isLiveBackend) {
+      setQrState(validateTableQr(db, tableToken, searchParams));
+      return;
+    }
+    setQrState({ status: 'loading' });
+    void resolveAndLoadCustomerQr(tableToken, queryR, queryT).then((res) => {
+      if (!cancelled) setQrState(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isLiveBackend, tableToken, queryR, queryT]);
+
+  // Realtime live order status updates for this table QR session
+  const qrSessionId = qrState.status === 'valid' ? qrState.table.qrSessionId : undefined;
+  useEffect(() => {
+    if (!isLiveBackend || qrState.status !== 'valid') return;
+    // Fast 5s polling ensures immediate live updates even without Render broadcast relays
+    const poll = window.setInterval(() => {
+      void refreshCustomerOrders(tableToken);
+    }, 5000);
+
+    if (!supabaseClient || !qrSessionId) {
+      return () => window.clearInterval(poll);
+    }
+
+    const ch = supabaseClient
+      .channel(`qr-table:${qrSessionId}`)
+      .on('broadcast', { event: 'order:updated' }, () => {
+        void refreshCustomerOrders(tableToken);
+      })
+      .subscribe();
+
+    return () => {
+      window.clearInterval(poll);
+      void supabaseClient?.removeChannel(ch);
+    };
+  }, [isLiveBackend, qrState.status, qrSessionId, tableToken, refreshCustomerOrders]);
+
+  if (qrState.status === 'loading') {
+    return (
+      <div className="min-h-screen bg-cream-50 flex flex-col items-center justify-center p-6">
+        <div className="h-9 w-9 animate-spin rounded-full border-4 border-forest-800 border-t-transparent" />
+        <p className="mt-3 text-xs font-semibold text-stone-500">Loading your table orders...</p>
+      </div>
+    );
+  }
+
+  if (qrState.status === 'invalid' || qrState.status === 'error') {
     return <TableQrValidationView reason="invalid" restaurantName={db.settings.name} />;
   }
 
-  if (validation.status === 'inactive') {
+  if (qrState.status === 'inactive') {
     return (
       <TableQrValidationView
         reason="inactive"
         restaurantName={db.settings.name}
-        tableLabel={validation.table.label}
+        tableLabel={qrState.table?.label}
       />
     );
   }
 
-  const tableInfo = validation.table;
+  const tableInfo = qrState.table;
   const tableNumber = tableInfo.number;
   const formattedTableNum = String(tableNumber).padStart(2, '0');
 
   const tableOrders = db.orders.filter(
     (o) => o.tableToken === tableToken || o.tableId === tableInfo.id,
   );
-  const activeOrders = tableOrders.filter((o) => o.status !== 'served');
-  const pastOrders = tableOrders.filter((o) => o.status === 'served');
+  const activeOrders = tableOrders.filter(
+    (o) => o.status !== 'completed' && o.status !== 'cancelled',
+  );
+  const pastOrders = tableOrders.filter(
+    (o) => o.status === 'completed' || o.status === 'cancelled',
+  );
 
   return (
     <div className="min-h-screen bg-cream-50 text-charcoal-950 pb-20">
@@ -76,13 +147,24 @@ export const CustomerOrdersPage: React.FC = () => {
             <ArrowLeft className="h-4 w-4" /> Menu
           </Link>
           <CafeDelightLogo variant="dark" compact name={db.settings.name} />
-          <button
-            type="button"
-            onClick={() => setWaiterOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-full bg-amber-gold px-3.5 py-1.5 text-xs font-bold text-espresso-950"
-          >
-            <BellRing className="h-3.5 w-3.5" /> Call Waiter
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                void requestWaiter(tableToken, 'Customer requested table bill', 'bill')
+              }
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-forest-900/20 bg-white px-3 py-1.5 text-xs font-bold text-forest-900 hover:bg-forest-900/5"
+            >
+              <Receipt className="h-3.5 w-3.5" /> Request Bill
+            </button>
+            <button
+              type="button"
+              onClick={() => setWaiterOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-amber-gold px-3.5 py-1.5 text-xs font-bold text-espresso-950"
+            >
+              <BellRing className="h-3.5 w-3.5" /> Call Waiter
+            </button>
+          </div>
         </div>
       </header>
 
@@ -96,12 +178,23 @@ export const CustomerOrdersPage: React.FC = () => {
               Order Status &amp; History
             </h1>
           </div>
-          <Link
-            to={`/menu/${tableToken}${location.search}`}
-            className="text-xs font-semibold text-forest-800 underline hover:text-forest-950"
-          >
-            + Add more dishes
-          </Link>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() =>
+                void requestWaiter(tableToken, 'Customer requested table bill', 'bill')
+              }
+              className="sm:hidden inline-flex items-center gap-1.5 rounded-full border border-forest-900/25 bg-white px-3.5 py-1.5 text-xs font-bold text-forest-900"
+            >
+              <Receipt className="h-3.5 w-3.5" /> Request Bill
+            </button>
+            <Link
+              to={`/menu/${tableToken}${location.search}`}
+              className="text-xs font-semibold text-forest-800 underline hover:text-forest-950"
+            >
+              + Add more dishes
+            </Link>
+          </div>
         </div>
 
         {/* Active Orders */}
@@ -124,7 +217,10 @@ export const CustomerOrdersPage: React.FC = () => {
         ) : (
           <div className="space-y-6">
             {activeOrders.map((order) => {
-              const currentIdx = STAGES.findIndex((s) => s.status === order.status);
+              const currentIdx = Math.max(
+                0,
+                STAGES.findIndex((s) => s.status === order.status),
+              );
               return (
                 <div
                   key={order.id}
@@ -137,11 +233,11 @@ export const CustomerOrdersPage: React.FC = () => {
                           {order.orderNumber}
                         </span>
                         <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold">
-                          Table {order.tableNumber} • {order.orderType}
+                          Table {String(order.tableNumber).padStart(2, '0')} • {order.orderType}
                         </span>
                       </div>
                       <p className="mt-0.5 text-xs text-cream-200/70">
-                        Placed {formatTimeAgo(order.createdAt)} ({formatClockTime(order.createdAt)})
+                        Placed {formatTimeAgo(order.createdAt)} ({formatClockTime(order.createdAt)}) • Est. {order.estimatedMinutes}m
                       </p>
                     </div>
                     <div className="text-right">
@@ -152,9 +248,9 @@ export const CustomerOrdersPage: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* 5-Stage Progress Stepper */}
-                  <div className="px-6 py-6">
-                    <div className="grid grid-cols-5 gap-2">
+                  {/* 6-Stage Progress Stepper */}
+                  <div className="px-4 sm:px-6 py-6">
+                    <div className="grid grid-cols-6 gap-1 sm:gap-2">
                       {STAGES.map((stage, idx) => {
                         const Icon = stage.icon;
                         const done = idx <= currentIdx;
@@ -163,13 +259,13 @@ export const CustomerOrdersPage: React.FC = () => {
                           <div key={stage.status} className="relative flex flex-col items-center text-center">
                             {idx > 0 && (
                               <div
-                                className={`absolute top-5 -left-1/2 h-0.5 w-full -z-0 ${
+                                className={`absolute top-4 sm:top-5 -left-1/2 h-0.5 w-full -z-0 ${
                                   idx <= currentIdx ? 'bg-forest-800' : 'bg-stone-200'
                                 }`}
                               />
                             )}
                             <div
-                              className={`relative z-10 flex h-10 w-10 items-center justify-center rounded-full border-2 transition ${
+                              className={`relative z-10 flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-full border-2 transition ${
                                 active
                                   ? 'border-amber-500 bg-amber-400 text-espresso-950 shadow-md shadow-amber-400/30 scale-110'
                                   : done
@@ -177,16 +273,16 @@ export const CustomerOrdersPage: React.FC = () => {
                                     : 'border-stone-200 bg-white text-stone-400'
                               }`}
                             >
-                              <Icon className="h-4 w-4" />
+                              <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                             </div>
                             <span
-                              className={`mt-2 text-[11px] sm:text-xs font-bold ${
+                              className={`mt-2 text-[10px] sm:text-xs font-bold ${
                                 done ? 'text-espresso-950' : 'text-stone-400'
                               }`}
                             >
                               {stage.label}
                             </span>
-                            <span className="hidden sm:block text-[10px] text-stone-400">
+                            <span className="hidden md:block text-[10px] text-stone-400">
                               {stage.desc}
                             </span>
                           </div>
@@ -228,7 +324,7 @@ export const CustomerOrdersPage: React.FC = () => {
         {pastOrders.length > 0 && (
           <section className="space-y-3">
             <h2 className="font-display text-xl font-bold text-espresso-950">
-              Completed Orders (History)
+              Order History
             </h2>
             <div className="space-y-3">
               {pastOrders.map((order) => (
@@ -241,13 +337,24 @@ export const CustomerOrdersPage: React.FC = () => {
                       <span className="font-mono text-sm font-bold text-forest-900">
                         {order.orderNumber}
                       </span>
-                      <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
-                        Served
-                      </span>
+                      {order.status === 'cancelled' ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-800">
+                          <XCircle className="h-3 w-3" /> Cancelled
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                          Completed
+                        </span>
+                      )}
                     </div>
                     <p className="mt-1 text-xs text-stone-500">
                       {order.items.map((i) => `${i.quantity}× ${i.name}`).join(' • ')}
                     </p>
+                    {order.cancellationReason && (
+                      <p className="mt-1 text-xs text-rose-700">
+                        Reason: {order.cancellationReason}
+                      </p>
+                    )}
                   </div>
                   <div className="text-right">
                     <p className="text-sm font-extrabold text-charcoal-950">
@@ -266,9 +373,8 @@ export const CustomerOrdersPage: React.FC = () => {
         open={waiterOpen}
         tableNumber={tableNumber}
         onClose={() => setWaiterOpen(false)}
-        onSubmit={(reason) => requestWaiter(tableToken, reason)}
+        onSubmit={(reason, reqType) => void requestWaiter(tableToken, reason, reqType)}
       />
     </div>
   );
 };
-

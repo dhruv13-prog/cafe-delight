@@ -17,11 +17,18 @@ export const MENU_CATEGORIES: MenuCategory[] = [
   'Beverages',
 ];
 
-export type OrderStatus = 'received' | 'queued' | 'cooking' | 'ready' | 'served';
+export type OrderStatus =
+  | 'new'
+  | 'accepted'
+  | 'preparing'
+  | 'ready'
+  | 'served'
+  | 'completed'
+  | 'cancelled';
 export type OrderType = 'Dine-In' | 'Takeaway';
 export type OrderPriority = 'normal' | 'rush';
 export type PaymentMethod = 'UPI' | 'Card' | 'Cash' | 'Apple Pay';
-export type PaymentStatus = 'Paid' | 'Pending';
+export type PaymentStatus = 'Paid' | 'Pending' | 'Refunded';
 
 export interface CustomizationChoice {
   id: string;
@@ -78,6 +85,7 @@ export interface CartItem {
 }
 
 export interface OrderItem {
+  id?: string;
   menuItemId: string;
   name: string;
   quantity: number;
@@ -85,6 +93,14 @@ export interface OrderItem {
   selectedCustomizations: SelectedCustomization[];
   specialInstructions?: string;
   isPrepared?: boolean;
+}
+
+export interface OrderStatusHistoryEntry {
+  id: string;
+  fromStatus: string | null;
+  toStatus: string;
+  note?: string | null;
+  createdAt: string;
 }
 
 export interface Order {
@@ -99,8 +115,10 @@ export interface Order {
   status: OrderStatus;
   priority: OrderPriority;
   items: OrderItem[];
+  statusHistory?: OrderStatusHistoryEntry[];
   subtotal: number;
   taxAmount: number;
+  serviceChargeAmount?: number;
   discountAmount: number;
   total: number;
   paymentMethod: PaymentMethod;
@@ -109,15 +127,19 @@ export interface Order {
   updatedAt: string;
   estimatedMinutes: number;
   kitchenNote?: string;
+  cancellationReason?: string;
 }
 
 export interface WaiterCall {
   id: string;
+  tableId?: string;
   tableNumber: number;
   tableToken: string;
+  requestType?: 'waiter' | 'bill' | 'water' | 'cutlery' | 'other';
   reason: string;
-  status: 'pending' | 'resolved';
+  status: 'pending' | 'acknowledged' | 'resolved';
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface CustomerRecord {
@@ -132,6 +154,7 @@ export interface CustomerRecord {
 
 export interface RestaurantSettings {
   restaurantId: string;
+  restaurantUuid?: string;
   name: string;
   brandSubtitle: string;
   tagline: string;
@@ -140,10 +163,53 @@ export interface RestaurantSettings {
   email: string;
   openingHours: string;
   taxRatePercent: number;
+  serviceChargePercent?: number;
   currencySymbol: string;
   gstNumber: string;
   wifiPassword: string;
   qrBaseUrl?: string;
+}
+
+export interface MenuCategoryRecord {
+  id: string;
+  name: string;
+  sortOrder: number;
+  isActive?: boolean;
+}
+
+export interface AuthUser {
+  userId: string;
+  email: string;
+  fullName: string;
+  role: 'owner' | 'manager';
+  restaurantId: string;
+  restaurantSlug: string;
+  restaurantName: string;
+}
+
+export interface StaffMember {
+  id: string;
+  userId: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  role: 'owner' | 'manager';
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface OwnerAnalyticsResponse {
+  summary: {
+    totalRevenue: number;
+    totalOrders: number;
+    completedOrders: number;
+    activeOrders: number;
+    cancelledOrders: number;
+    avgOrderValue: number;
+  };
+  series: Array<{ label: string; revenue: number; orders: number }>;
+  paymentBreakdown: Array<{ name: string; value: number }>;
+  bestSelling: Array<{ name: string; qty: number; rev: number }>;
 }
 
 export interface DailyRevenuePoint {
@@ -174,15 +240,18 @@ export interface ToastMessage {
 export interface AuthState {
   ownerAuthenticated: boolean;
   kitchenAuthenticated: boolean;
+  currentUser?: AuthUser | null;
 }
 
 export interface TadkaDatabase {
   settings: RestaurantSettings;
+  categories?: MenuCategoryRecord[];
   menuItems: MenuItem[];
   tables: TableInfo[];
   orders: Order[];
   waiterCalls: WaiterCall[];
   customers: CustomerRecord[];
+  staff?: StaffMember[];
   auth: AuthState;
 }
 

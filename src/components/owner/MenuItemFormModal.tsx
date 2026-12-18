@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Upload, X } from 'lucide-react';
 import { MENU_CATEGORIES, type MenuCategory, type MenuItem } from '../../types/domain';
+import { useTadkaStore } from '../../context/TadkaStoreContext';
 
 interface MenuItemFormModalProps {
   open: boolean;
@@ -28,15 +29,22 @@ export const MenuItemFormModal: React.FC<MenuItemFormModalProps> = ({
   onClose,
   onSave,
 }) => {
+  const { db, uploadMenuImage, pushToast } = useTadkaStore();
   const [name, setName] = useState('');
   const [category, setCategory] = useState<MenuCategory>('Burgers');
   const [price, setPrice] = useState('395');
   const [description, setDescription] = useState('');
   const [image, setImage] = useState('/images/burger-truffle.jpg');
+  const [uploading, setUploading] = useState(false);
   const [isVeg, setIsVeg] = useState(true);
   const [isBestseller, setIsBestseller] = useState(false);
   const [available, setAvailable] = useState(true);
   const [prepTimeMinutes, setPrepTimeMinutes] = useState('12');
+
+  const categories =
+    db.categories && db.categories.length > 0
+      ? db.categories.map((c) => c.name)
+      : MENU_CATEGORIES;
 
   useEffect(() => {
     if (editingItem) {
@@ -51,7 +59,7 @@ export const MenuItemFormModal: React.FC<MenuItemFormModalProps> = ({
       setPrepTimeMinutes(String(editingItem.prepTimeMinutes));
     } else {
       setName('');
-      setCategory('Burgers');
+      setCategory((categories[0] as MenuCategory) || 'Burgers');
       setPrice('395');
       setDescription('');
       setImage('/images/burger-truffle.jpg');
@@ -64,16 +72,23 @@ export const MenuItemFormModal: React.FC<MenuItemFormModalProps> = ({
 
   if (!open) return null;
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImage(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    setUploading(true);
+    try {
+      const url = await uploadMenuImage(file);
+      setImage(url);
+      pushToast({ title: 'Image uploaded', variant: 'success' });
+    } catch (err) {
+      pushToast({
+        title: 'Image upload failed',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'error',
+      });
+    } finally {
+      setUploading(false);
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -139,7 +154,7 @@ export const MenuItemFormModal: React.FC<MenuItemFormModalProps> = ({
                 onChange={(e) => setCategory(e.target.value as MenuCategory)}
                 className="w-full rounded-xl border border-stone-200 bg-white px-3.5 py-2.5 text-sm focus:border-forest-800 focus:outline-none"
               >
-                {MENU_CATEGORIES.map((c) => (
+                {categories.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
@@ -195,8 +210,14 @@ export const MenuItemFormModal: React.FC<MenuItemFormModalProps> = ({
               />
               <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs font-bold text-charcoal-900 hover:bg-stone-100">
                 <Upload className="h-4 w-4 text-forest-800" />
-                Upload Image
-                <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
+                {uploading ? 'Uploading...' : 'Upload Image'}
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  disabled={uploading}
+                  onChange={(e) => void handleImageUpload(e)}
+                  className="hidden"
+                />
               </label>
 
               <select
@@ -255,7 +276,8 @@ export const MenuItemFormModal: React.FC<MenuItemFormModalProps> = ({
           </button>
           <button
             type="submit"
-            className="rounded-xl bg-forest-900 px-6 py-2.5 text-xs font-bold text-cream-50 hover:bg-forest-800"
+            disabled={uploading}
+            className="rounded-xl bg-forest-900 px-6 py-2.5 text-xs font-bold text-cream-50 hover:bg-forest-800 disabled:opacity-60"
           >
             {editingItem ? 'Save Changes' : 'Add Dish'}
           </button>
@@ -264,4 +286,3 @@ export const MenuItemFormModal: React.FC<MenuItemFormModalProps> = ({
     </div>
   );
 };
-

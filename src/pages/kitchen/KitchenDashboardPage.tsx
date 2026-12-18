@@ -14,6 +14,7 @@ import {
   PackageX,
   PlusCircle,
   Search,
+  Table2,
   Volume2,
   VolumeX,
   X,
@@ -25,6 +26,7 @@ import { KdsOrderCard } from '../../components/kitchen/KdsOrderCard';
 
 type FilterTab = 'active' | OrderStatus;
 type ViewMode = 'grid' | 'board';
+type DateRangeFilter = 'all' | 'today' | 'yesterday' | '7d';
 
 function playChime() {
   try {
@@ -45,25 +47,27 @@ function playChime() {
     osc.start();
     osc.stop(ctx.currentTime + 0.36);
   } catch {
-    // ignore audio restrictions
+    // ignore
   }
 }
 
 const BOARD_COLUMNS: { status: OrderStatus; title: string; dotCls: string }[] = [
-  { status: 'received', title: '1. New Orders', dotCls: 'bg-rose-500' },
-  { status: 'queued', title: '2. Ready for Prep', dotCls: 'bg-amber-400' },
-  { status: 'cooking', title: '3. Cooking Now', dotCls: 'bg-orange-500' },
-  { status: 'ready', title: '4. Cooked & Ready', dotCls: 'bg-emerald-500' },
+  { status: 'new', title: '1. New Orders', dotCls: 'bg-rose-500' },
+  { status: 'accepted', title: '2. Accepted', dotCls: 'bg-amber-400' },
+  { status: 'preparing', title: '3. Preparing', dotCls: 'bg-orange-500' },
+  { status: 'ready', title: '4. Ready / Served', dotCls: 'bg-emerald-500' },
 ];
 
 export const KitchenDashboardPage: React.FC = () => {
   const {
     db,
+    isLiveBackend,
     updateOrderStatus,
     toggleOrderItemPrepared,
     updateOrderEstimatedMinutes,
     toggleOrderPriority,
     simulateIncomingOrder,
+    acknowledgeWaiterCall,
     resolveWaiterCall,
     toggleMenuItemAvailability,
     logoutKitchen,
@@ -73,9 +77,11 @@ export const KitchenDashboardPage: React.FC = () => {
   const [filter, setFilter] = useState<FilterTab>('active');
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [orderTypeFilter, setOrderTypeFilter] = useState<'All' | OrderType>('All');
+  const [dateFilter, setDateFilter] = useState<DateRangeFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [stockDrawerOpen, setStockDrawerOpen] = useState(false);
+  const [tablesDrawerOpen, setTablesDrawerOpen] = useState(false);
   const [showBatchPrep, setShowBatchPrep] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -88,22 +94,36 @@ export const KitchenDashboardPage: React.FC = () => {
 
   const counts = useMemo(() => {
     const map: Record<OrderStatus, number> = {
-      received: 0,
-      queued: 0,
-      cooking: 0,
+      new: 0,
+      accepted: 0,
+      preparing: 0,
       ready: 0,
       served: 0,
+      completed: 0,
+      cancelled: 0,
     };
     db.orders.forEach((o) => {
-      map[o.status] += 1;
+      map[o.status] = (map[o.status] ?? 0) + 1;
     });
     return map;
   }, [db.orders]);
 
   const matchingOrders = useMemo(() => {
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const yesterdayStart = todayStart - 86_400_000;
+    const sevenDaysStart = todayStart - 7 * 86_400_000;
+
     return db.orders
       .filter((o) => {
         if (orderTypeFilter !== 'All' && o.orderType !== orderTypeFilter) return false;
+        const createdMs = new Date(o.createdAt).getTime();
+        if (dateFilter === 'today' && createdMs < todayStart) return false;
+        if (dateFilter === 'yesterday' && (createdMs < yesterdayStart || createdMs >= todayStart)) {
+          return false;
+        }
+        if (dateFilter === '7d' && createdMs < sevenDaysStart) return false;
+
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase();
           const hasDish = o.items.some((i) => i.name.toLowerCase().includes(q));
@@ -117,16 +137,18 @@ export const KitchenDashboardPage: React.FC = () => {
         return true;
       })
       .sort((a, b) => {
-        if (a.status !== 'served' && b.status !== 'served') {
-          if (a.priority !== b.priority) return a.priority === 'rush' ? -1 : 1;
+        const aTerm = a.status === 'completed' || a.status === 'cancelled';
+        const bTerm = b.status === 'completed' || b.status === 'cancelled';
+        if (!aTerm && !bTerm && a.priority !== b.priority) {
+          return a.priority === 'rush' ? -1 : 1;
         }
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
-  }, [db.orders, orderTypeFilter, searchQuery]);
+  }, [db.orders, orderTypeFilter, dateFilter, searchQuery]);
 
   const filteredOrders = useMemo(() => {
     return matchingOrders.filter((o) => {
-      if (filter === 'active') return o.status !== 'served';
+      if (filter === 'active') return o.status !== 'completed' && o.status !== 'cancelled';
       return o.status === filter;
     });
   }, [matchingOrders, filter]);
@@ -134,7 +156,7 @@ export const KitchenDashboardPage: React.FC = () => {
   const batchPrepItems = useMemo(() => {
     const map = new Map<string, number>();
     db.orders
-      .filter((o) => o.status === 'received' || o.status === 'queued' || o.status === 'cooking')
+      .filter((o) => o.status === 'new' || o.status === 'accepted' || o.status === 'preparing')
       .forEach((o) => {
         o.items.forEach((i) => {
           if (!i.isPrepared) {
@@ -154,8 +176,9 @@ export const KitchenDashboardPage: React.FC = () => {
   const selectedOrder: Order | null =
     db.orders.find((o) => o.id === selectedOrderId) ?? null;
 
-  const pendingWaiterCalls = db.waiterCalls.filter((c) => c.status === 'pending');
+  const activeWaiterCalls = db.waiterCalls.filter((c) => c.status !== 'resolved');
   const soldOutCount = db.menuItems.filter((m) => !m.available).length;
+  const activeCount = counts.new + counts.accepted + counts.preparing + counts.ready + counts.served;
 
   const toggleFullscreen = async () => {
     try {
@@ -167,7 +190,7 @@ export const KitchenDashboardPage: React.FC = () => {
         setIsFullscreen(false);
       }
     } catch {
-      // ignore if browser blocks fullscreen
+      // ignore
     }
   };
 
@@ -178,16 +201,14 @@ export const KitchenDashboardPage: React.FC = () => {
   };
 
   const tabs: { key: FilterTab; label: string; count: number }[] = [
-    {
-      key: 'active',
-      label: 'All Active',
-      count: counts.received + counts.queued + counts.cooking + counts.ready,
-    },
-    { key: 'received', label: 'New Orders', count: counts.received },
-    { key: 'queued', label: 'Ready for Prep', count: counts.queued },
-    { key: 'cooking', label: 'Cooking Now', count: counts.cooking },
-    { key: 'ready', label: 'Cooked & Ready', count: counts.ready },
-    { key: 'served', label: 'Served / Done', count: counts.served },
+    { key: 'active', label: 'All Active', count: activeCount },
+    { key: 'new', label: 'New', count: counts.new },
+    { key: 'accepted', label: 'Accepted', count: counts.accepted },
+    { key: 'preparing', label: 'Preparing', count: counts.preparing },
+    { key: 'ready', label: 'Ready', count: counts.ready },
+    { key: 'served', label: 'Served', count: counts.served },
+    { key: 'completed', label: 'Completed', count: counts.completed },
+    { key: 'cancelled', label: 'Cancelled', count: counts.cancelled },
   ];
 
   return (
@@ -206,11 +227,11 @@ export const KitchenDashboardPage: React.FC = () => {
                 </h1>
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  LIVE
+                  {isLiveBackend ? 'REALTIME' : 'LIVE'}
                 </span>
               </div>
               <p className="text-xs text-stone-400">
-                Accept orders, track item prep, mark cooked &amp; manage kitchen stock
+                Accept, prepare, complete orders, manage table occupancy &amp; waiter requests
               </p>
             </div>
           </div>
@@ -249,6 +270,15 @@ export const KitchenDashboardPage: React.FC = () => {
 
             <button
               type="button"
+              onClick={() => setTablesDrawerOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-charcoal-800 px-3 py-2 text-xs font-bold text-cream-100 hover:bg-charcoal-800/80"
+            >
+              <Table2 className="h-4 w-4 text-amber-300" />
+              <span>Tables ({db.tables.filter((t) => t.status === 'occupied').length}/{db.tables.length})</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setStockDrawerOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-charcoal-800 px-3 py-2 text-xs font-bold text-cream-100 hover:bg-charcoal-800/80"
             >
@@ -261,15 +291,16 @@ export const KitchenDashboardPage: React.FC = () => {
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={handleSimulateOrder}
-              className="inline-flex items-center gap-2 rounded-xl bg-amber-gold px-3.5 py-2 text-xs font-extrabold text-espresso-950 shadow-lg hover:bg-amber-warm transition"
-            >
-              <PlusCircle className="h-4 w-4" />
-              <span className="hidden sm:inline">Simulate New Order</span>
-              <span className="sm:hidden">+ Order</span>
-            </button>
+            {!isLiveBackend && (
+              <button
+                type="button"
+                onClick={handleSimulateOrder}
+                className="inline-flex items-center gap-2 rounded-xl bg-amber-gold px-3.5 py-2 text-xs font-extrabold text-espresso-950 shadow-lg hover:bg-amber-warm transition"
+              >
+                <PlusCircle className="h-4 w-4" />
+                <span className="hidden sm:inline">Simulate New Order</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -292,7 +323,7 @@ export const KitchenDashboardPage: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                logoutKitchen();
+                void logoutKitchen();
                 navigate('/');
               }}
               className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-charcoal-800 px-3 py-2 text-xs font-bold text-stone-200 hover:bg-rose-500/20 hover:text-rose-200 transition"
@@ -303,10 +334,10 @@ export const KitchenDashboardPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Filter, Search & Order-Type Bar */}
+        {/* Filter, Date, Search & Order-Type Bar */}
         <div className="mx-auto mt-3 flex max-w-[1600px] flex-wrap items-center justify-between gap-3">
           {viewMode === 'grid' ? (
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
               {tabs.map((tab) => {
                 const active = filter === tab.key;
                 return (
@@ -314,7 +345,7 @@ export const KitchenDashboardPage: React.FC = () => {
                     key={tab.key}
                     type="button"
                     onClick={() => setFilter(tab.key)}
-                    className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
                       active
                         ? 'bg-white text-charcoal-950 shadow'
                         : 'bg-charcoal-800 text-stone-300 hover:bg-charcoal-800/70'
@@ -337,9 +368,7 @@ export const KitchenDashboardPage: React.FC = () => {
           ) : (
             <div className="flex items-center gap-2 text-xs font-semibold text-stone-300">
               <Flame className="h-4 w-4 text-amber-400" />
-              <span>
-                Live Kitchen Pipeline — {counts.received + counts.queued + counts.cooking + counts.ready} active orders
-              </span>
+              <span>Live Kitchen Pipeline — {activeCount} active orders</span>
             </div>
           )}
 
@@ -351,9 +380,20 @@ export const KitchenDashboardPage: React.FC = () => {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search order #, table, dish..."
-                className="w-48 sm:w-56 rounded-xl border border-white/15 bg-charcoal-950 py-1.5 pl-8 pr-3 text-xs text-white placeholder:text-stone-500 focus:border-amber-400 focus:outline-none"
+                className="w-44 sm:w-52 rounded-xl border border-white/15 bg-charcoal-950 py-1.5 pl-8 pr-3 text-xs text-white placeholder:text-stone-500 focus:border-amber-400 focus:outline-none"
               />
             </div>
+
+            <select
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value as DateRangeFilter)}
+              className="rounded-xl border border-white/15 bg-charcoal-950 px-3 py-1.5 text-xs font-bold text-cream-100"
+            >
+              <option value="all">All Dates</option>
+              <option value="today">Today</option>
+              <option value="yesterday">Yesterday</option>
+              <option value="7d">Last 7 Days</option>
+            </select>
 
             <select
               value={orderTypeFilter}
@@ -374,13 +414,13 @@ export const KitchenDashboardPage: React.FC = () => {
                   : 'border-white/15 bg-charcoal-800 text-stone-300'
               }`}
             >
-              Prep Summary ({batchPrepItems.reduce((s, x) => s + x.qty, 0)})
+              Prep Queue ({batchPrepItems.reduce((s, x) => s + x.qty, 0)})
             </button>
           </div>
         </div>
       </header>
 
-      {/* Batch Prep Queue Strip (Items to Cook Now) */}
+      {/* Batch Prep Queue Strip */}
       {showBatchPrep && batchPrepItems.length > 0 && (
         <div className="border-b border-white/10 bg-charcoal-900/70 px-4 py-2.5 sm:px-6">
           <div className="mx-auto flex max-w-[1600px] items-center gap-2.5 overflow-x-auto">
@@ -400,27 +440,36 @@ export const KitchenDashboardPage: React.FC = () => {
         </div>
       )}
 
-      {/* Pending Table Waiter Alerts Strip */}
-      {pendingWaiterCalls.length > 0 && (
+      {/* Pending / Acknowledged Table Waiter Alerts Strip */}
+      {activeWaiterCalls.length > 0 && (
         <div className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 sm:px-6">
           <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-amber-300">
               <BellRing className="h-4 w-4 animate-bounce" />
-              Table Requests:
+              Waiter &amp; Bill Requests:
             </span>
-            {pendingWaiterCalls.map((call) => (
+            {activeWaiterCalls.map((call) => (
               <div
                 key={call.id}
                 className="inline-flex items-center gap-2 rounded-full border border-amber-400/30 bg-charcoal-900 px-3 py-1 text-xs"
               >
                 <span className="font-bold text-amber-300">T{call.tableNumber}</span>
                 <span className="text-stone-200">{call.reason}</span>
+                {call.status === 'pending' && (
+                  <button
+                    type="button"
+                    onClick={() => void acknowledgeWaiterCall(call.id)}
+                    className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/30"
+                  >
+                    Acknowledge
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => resolveWaiterCall(call.id)}
+                  onClick={() => void resolveWaiterCall(call.id)}
                   className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/30"
                 >
-                  <Check className="h-3 w-3" /> Done
+                  <Check className="h-3 w-3" /> Resolve
                 </button>
               </div>
             ))}
@@ -433,7 +482,11 @@ export const KitchenDashboardPage: React.FC = () => {
         {viewMode === 'board' ? (
           <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-4">
             {BOARD_COLUMNS.map((col) => {
-              const colOrders = matchingOrders.filter((o) => o.status === col.status);
+              const colOrders = matchingOrders.filter((o) =>
+                col.status === 'ready'
+                  ? o.status === 'ready' || o.status === 'served'
+                  : o.status === col.status,
+              );
               return (
                 <section
                   key={col.status}
@@ -459,9 +512,10 @@ export const KitchenDashboardPage: React.FC = () => {
                         <KdsOrderCard
                           key={order.id}
                           order={order}
-                          onAdvanceStatus={updateOrderStatus}
-                          onToggleItemPrepared={toggleOrderItemPrepared}
-                          onTogglePriority={toggleOrderPriority}
+                          currencySymbol={db.settings.currencySymbol}
+                          onAdvanceStatus={(id, next, note) => void updateOrderStatus(id, next, note)}
+                          onToggleItemPrepared={(id, idx) => void toggleOrderItemPrepared(id, idx)}
+                          onTogglePriority={(id) => void toggleOrderPriority(id)}
                           onViewDetails={(o) => setSelectedOrderId(o.id)}
                         />
                       ))
@@ -476,7 +530,7 @@ export const KitchenDashboardPage: React.FC = () => {
             <ChefHat className="mx-auto h-12 w-12 text-stone-600" />
             <h2 className="mt-4 text-xl font-bold text-white">No tickets in this queue</h2>
             <p className="mt-1 text-sm text-stone-400">
-              Click &ldquo;Simulate New Order&rdquo; or place an order from a Customer QR menu to watch it arrive live.
+              Incoming QR table orders appear here automatically in real time.
             </p>
           </div>
         ) : (
@@ -485,9 +539,10 @@ export const KitchenDashboardPage: React.FC = () => {
               <KdsOrderCard
                 key={order.id}
                 order={order}
-                onAdvanceStatus={updateOrderStatus}
-                onToggleItemPrepared={toggleOrderItemPrepared}
-                onTogglePriority={toggleOrderPriority}
+                currencySymbol={db.settings.currencySymbol}
+                onAdvanceStatus={(id, next, note) => void updateOrderStatus(id, next, note)}
+                onToggleItemPrepared={(id, idx) => void toggleOrderItemPrepared(id, idx)}
+                onTogglePriority={(id) => void toggleOrderPriority(id)}
                 onViewDetails={(o) => setSelectedOrderId(o.id)}
               />
             ))}
@@ -495,14 +550,14 @@ export const KitchenDashboardPage: React.FC = () => {
         )}
       </main>
 
-      {/* Order Details & Full Control Modal */}
+      {/* Order Details, History & Full Control Modal */}
       {selectedOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
             onClick={() => setSelectedOrderId(null)}
             className="fixed inset-0 bg-black/75 backdrop-blur-sm"
           />
-          <div className="relative z-10 w-full max-w-lg rounded-3xl bg-white p-6 text-charcoal-950 shadow-2xl">
+          <div className="relative z-10 w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-3xl bg-white p-6 text-charcoal-950 shadow-2xl">
             <div className="flex items-start justify-between border-b border-stone-200 pb-4">
               <div>
                 <div className="flex items-center gap-2">
@@ -532,23 +587,27 @@ export const KitchenDashboardPage: React.FC = () => {
               <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-stone-500">
                 Set Kitchen Status
               </p>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
                 {(
                   [
-                    { key: 'received', label: 'New' },
-                    { key: 'queued', label: 'Ready Prep' },
-                    { key: 'cooking', label: 'Cooking' },
-                    { key: 'ready', label: 'Cooked' },
+                    { key: 'new', label: 'New' },
+                    { key: 'accepted', label: 'Accepted' },
+                    { key: 'preparing', label: 'Preparing' },
+                    { key: 'ready', label: 'Ready' },
                     { key: 'served', label: 'Served' },
+                    { key: 'completed', label: 'Completed' },
+                    { key: 'cancelled', label: 'Cancel' },
                   ] as const
                 ).map((st) => (
                   <button
                     key={st.key}
                     type="button"
-                    onClick={() => updateOrderStatus(selectedOrder.id, st.key)}
+                    onClick={() => void updateOrderStatus(selectedOrder.id, st.key)}
                     className={`rounded-xl py-2 text-xs font-bold transition ${
                       selectedOrder.status === st.key
-                        ? 'bg-charcoal-950 text-amber-300 shadow'
+                        ? st.key === 'cancelled'
+                          ? 'bg-rose-600 text-white shadow'
+                          : 'bg-charcoal-950 text-amber-300 shadow'
                         : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
                     }`}
                   >
@@ -568,7 +627,7 @@ export const KitchenDashboardPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() =>
-                    updateOrderEstimatedMinutes(
+                    void updateOrderEstimatedMinutes(
                       selectedOrder.id,
                       selectedOrder.estimatedMinutes - 5,
                     )
@@ -580,7 +639,7 @@ export const KitchenDashboardPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() =>
-                    updateOrderEstimatedMinutes(
+                    void updateOrderEstimatedMinutes(
                       selectedOrder.id,
                       selectedOrder.estimatedMinutes + 5,
                     )
@@ -593,11 +652,11 @@ export const KitchenDashboardPage: React.FC = () => {
             </div>
 
             {/* Items Checklist */}
-            <div className="mt-4 space-y-2 max-h-64 overflow-y-auto">
+            <div className="mt-4 space-y-2 max-h-56 overflow-y-auto">
               {selectedOrder.items.map((item, idx) => (
                 <div
                   key={`${item.menuItemId}-${idx}`}
-                  onClick={() => toggleOrderItemPrepared(selectedOrder.id, idx)}
+                  onClick={() => void toggleOrderItemPrepared(selectedOrder.id, idx)}
                   className={`cursor-pointer flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-sm transition ${
                     item.isPrepared
                       ? 'border-emerald-200 bg-emerald-50'
@@ -628,14 +687,33 @@ export const KitchenDashboardPage: React.FC = () => {
                     </div>
                   </div>
                   <span className="font-semibold">
-                    {formatCurrency(
-                      item.unitPrice * item.quantity,
-                      db.settings.currencySymbol,
-                    )}
+                    {formatCurrency(item.unitPrice * item.quantity, db.settings.currencySymbol)}
                   </span>
                 </div>
               ))}
             </div>
+
+            {/* Status History Timeline */}
+            {selectedOrder.statusHistory && selectedOrder.statusHistory.length > 0 && (
+              <div className="mt-4 rounded-xl border border-stone-200 bg-stone-50 p-3">
+                <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                  Order Status History
+                </p>
+                <div className="space-y-1.5 text-xs">
+                  {selectedOrder.statusHistory.map((h) => (
+                    <div key={h.id} className="flex items-center justify-between text-stone-600">
+                      <span className="font-semibold capitalize text-charcoal-900">
+                        {h.toStatus}
+                        {h.note ? ` — ${h.note}` : ''}
+                      </span>
+                      <span className="font-mono text-[11px] text-stone-400">
+                        {formatClockTime(h.createdAt)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="mt-4 flex items-center justify-between border-t border-stone-200 pt-4 text-sm">
               <span className="text-stone-500">
@@ -644,6 +722,80 @@ export const KitchenDashboardPage: React.FC = () => {
               <span className="font-extrabold text-charcoal-950">
                 {formatCurrency(selectedOrder.total, db.settings.currencySymbol)}
               </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Table Occupancy & Active Orders Drawer */}
+      {tablesDrawerOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <div
+            onClick={() => setTablesDrawerOpen(false)}
+            className="fixed inset-0 bg-black/70 backdrop-blur-xs"
+          />
+          <div className="relative z-10 flex h-full w-full max-w-md flex-col bg-charcoal-900 text-cream-50 shadow-2xl border-l border-white/10">
+            <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+              <div>
+                <h2 className="font-display text-xl font-bold text-white">
+                  Table Occupancy &amp; Orders
+                </h2>
+                <p className="text-xs text-stone-400">
+                  Live dining floor status and active tickets per table
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTablesDrawerOpen(false)}
+                className="rounded-full p-1.5 text-stone-400 hover:bg-white/10"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {db.tables.map((t) => {
+                const tableActiveOrders = db.orders.filter(
+                  (o) =>
+                    (o.tableId === t.id || o.tableNumber === t.number) &&
+                    !['completed', 'cancelled'].includes(o.status),
+                );
+                return (
+                  <div
+                    key={t.id}
+                    className="rounded-xl border border-white/10 bg-charcoal-950 p-3.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="font-bold text-white">{t.label}</p>
+                        <p className="text-[11px] text-stone-400">
+                          {t.zone} • {t.capacity} seats
+                        </p>
+                      </div>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold capitalize ${
+                          t.status === 'occupied'
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : t.status === 'reserved'
+                              ? 'bg-indigo-500/20 text-indigo-300'
+                              : 'bg-emerald-500/20 text-emerald-300'
+                        }`}
+                      >
+                        {t.status}
+                      </span>
+                    </div>
+                    <div className="mt-2.5 flex items-center justify-between border-t border-white/10 pt-2 text-xs text-stone-300">
+                      <span>{tableActiveOrders.length} active order(s)</span>
+                      <span className="font-mono font-bold text-amber-300">
+                        {formatCurrency(
+                          tableActiveOrders.reduce((s, o) => s + o.total, 0),
+                          db.settings.currencySymbol,
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -687,7 +839,7 @@ export const KitchenDashboardPage: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    onClick={() => toggleMenuItemAvailability(item.id)}
+                    onClick={() => void toggleMenuItemAvailability(item.id)}
                     className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold transition ${
                       item.available
                         ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'

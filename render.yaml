@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: tadka-table-api
+    runtime: node
+    rootDir: backend
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        value: https://cafe-delight-kohl.vercel.app
+      - key: FRONTEND_BASE_URL
+        value: https://cafe-delight-kohl.vercel.app

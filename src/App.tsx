@@ -18,6 +18,7 @@ import { OwnerMenuPage } from './pages/owner/OwnerMenuPage';
 import { OwnerTablesPage } from './pages/owner/OwnerTablesPage';
 import { OwnerReceiptsPage } from './pages/owner/OwnerReceiptsPage';
 import { OwnerAnalyticsPage } from './pages/owner/OwnerAnalyticsPage';
+import { OwnerStaffPage } from './pages/owner/OwnerStaffPage';
 import { OwnerSettingsPage } from './pages/owner/OwnerSettingsPage';
 
 export function App() {
@@ -45,6 +46,7 @@ export function App() {
             <Route path="tables" element={<OwnerTablesPage />} />
             <Route path="receipts" element={<OwnerReceiptsPage />} />
             <Route path="analytics" element={<OwnerAnalyticsPage />} />
+            <Route path="staff" element={<OwnerStaffPage />} />
             <Route path="settings" element={<OwnerSettingsPage />} />
           </Route>
 

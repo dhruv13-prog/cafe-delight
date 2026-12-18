@@ -29,7 +29,9 @@ export const LandingPage: React.FC = () => {
     ? `/menu/${encodeURIComponent(selectedTable.token)}?r=${encodeURIComponent(db.settings.restaurantId)}&t=${encodeURIComponent(selectedTable.id)}`
     : '/menu/invalid';
 
-  const activeOrders = db.orders.filter((o) => o.status !== 'served').length;
+  const activeOrders = db.orders.filter(
+    (o) => !['completed', 'cancelled'].includes(o.status),
+  ).length;
 
   return (
     <div className="min-h-screen bg-cream-50 text-charcoal-950">

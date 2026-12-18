@@ -5,7 +5,7 @@ import { useTadkaStore } from '../../context/TadkaStoreContext';
 import { TadkaLogo } from '../../components/brand/TadkaLogo';
 
 export const OwnerLoginPage: React.FC = () => {
-  const { db, loginOwner } = useTadkaStore();
+  const { db, isLiveBackend, loginOwner } = useTadkaStore();
   const navigate = useNavigate();
   const location = useLocation();
   const redirectTo =
@@ -14,6 +14,7 @@ export const OwnerLoginPage: React.FC = () => {
   const [id, setId] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (db.auth.ownerAuthenticated) {
@@ -21,13 +22,19 @@ export const OwnerLoginPage: React.FC = () => {
     }
   }, [db.auth.ownerAuthenticated, navigate, redirectTo]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (loginOwner(id, password)) {
-      navigate(redirectTo, { replace: true });
-    } else {
-      setError('Invalid owner credentials. Use owner / owner123');
+    setSubmitting(true);
+    try {
+      const res = await loginOwner(id, password);
+      if (res.ok) {
+        navigate(redirectTo, { replace: true });
+      } else {
+        setError(res.error || 'Invalid credentials.');
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -52,19 +59,19 @@ export const OwnerLoginPage: React.FC = () => {
           Owner Console Login
         </h1>
         <p className="mt-1.5 text-sm text-stone-500">
-          Sign in to manage <strong>{db.settings.name}</strong> menus, tables, QR codes, billing, and analytics.
+          Sign in to manage <strong>{db.settings.name}</strong> menus, tables, QR codes, staff, billing, and analytics.
         </p>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           <div>
             <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-stone-500">
-              Owner ID
+              {isLiveBackend ? 'Owner Email' : 'Owner ID'}
             </label>
             <input
-              type="text"
+              type={isLiveBackend ? 'email' : 'text'}
               value={id}
               onChange={(e) => setId(e.target.value)}
-              placeholder="owner"
+              placeholder={isLiveBackend ? 'owner@cafedelight.in' : 'owner'}
               required
               className="w-full rounded-xl border border-stone-200 bg-stone-50 px-4 py-3 text-sm focus:border-forest-800 focus:bg-white focus:outline-none"
             />
@@ -92,35 +99,39 @@ export const OwnerLoginPage: React.FC = () => {
 
           <button
             type="submit"
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-forest-900 py-3.5 text-sm font-bold text-cream-50 shadow-lg shadow-forest-950/15 hover:bg-forest-800 transition"
+            disabled={submitting}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-forest-900 py-3.5 text-sm font-bold text-cream-50 shadow-lg shadow-forest-950/15 hover:bg-forest-800 transition disabled:opacity-60"
           >
-            <Lock className="h-4 w-4 text-amber-300" /> Access Owner Dashboard
+            <Lock className="h-4 w-4 text-amber-300" />
+            {submitting ? 'Signing In...' : 'Access Owner Dashboard'}
           </button>
         </form>
 
-        <div className="mt-6 rounded-2xl border border-forest-800/15 bg-forest-900/5 p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-xs">
-              <p className="font-bold text-forest-900 flex items-center gap-1">
-                <Sparkles className="h-3.5 w-3.5 text-amber-600" /> Demo Credentials
-              </p>
-              <p className="mt-1 font-mono text-stone-600">
-                ID: <span className="font-bold text-charcoal-950">owner</span> • Pass:{' '}
-                <span className="font-bold text-charcoal-950">owner123</span>
-              </p>
+        {!isLiveBackend && (
+          <div className="mt-6 rounded-2xl border border-forest-800/15 bg-forest-900/5 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs">
+                <p className="font-bold text-forest-900 flex items-center gap-1">
+                  <Sparkles className="h-3.5 w-3.5 text-amber-600" /> Demo Credentials
+                </p>
+                <p className="mt-1 font-mono text-stone-600">
+                  ID: <span className="font-bold text-charcoal-950">owner</span> • Pass:{' '}
+                  <span className="font-bold text-charcoal-950">owner123</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setId('owner');
+                  setPassword('owner123');
+                }}
+                className="shrink-0 rounded-lg bg-forest-900 px-3 py-1.5 text-xs font-bold text-cream-50 hover:bg-forest-800"
+              >
+                Auto-Fill
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setId('owner');
-                setPassword('owner123');
-              }}
-              className="shrink-0 rounded-lg bg-forest-900 px-3 py-1.5 text-xs font-bold text-cream-50 hover:bg-forest-800"
-            >
-              Auto-Fill
-            </button>
           </div>
-        </div>
+        )}
       </div>
 
       <p className="text-center text-xs text-stone-400">
@@ -129,4 +140,3 @@ export const OwnerLoginPage: React.FC = () => {
     </div>
   );
 };
-

@@ -1,0 +1,393 @@
+import type {
+  AuthUser,
+  MenuCategoryRecord,
+  MenuItem,
+  Order,
+  OrderPriority,
+  OrderStatus,
+  OrderType,
+  OwnerAnalyticsResponse,
+  PaymentMethod,
+  PaymentStatus,
+  RestaurantSettings,
+  StaffMember,
+  TableInfo,
+  WaiterCall,
+} from '../types/domain';
+
+const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '')
+  .trim()
+  .replace(/\/+$/, '');
+
+export const isBackendConfigured = Boolean(API_BASE);
+
+const SESSION_KEY = 'tadka_staff_session_v1';
+
+export interface StoredStaffSession {
+  accessToken: string;
+  refreshToken: string;
+  expiresAt?: number;
+  user: AuthUser;
+}
+
+export function loadStoredSession(): StoredStaffSession | null {
+  try {
+    const raw = window.localStorage.getItem(SESSION_KEY);
+    return raw ? (JSON.parse(raw) as StoredStaffSession) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredSession(session: StoredStaffSession | null): void {
+  try {
+    if (!session) {
+      window.localStorage.removeItem(SESSION_KEY);
+    } else {
+      window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export class ApiRequestError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function rawFetch<T>(
+  path: string,
+  options: RequestInit = {},
+  authRequired = false,
+): Promise<T> {
+  if (!API_BASE) {
+    throw new ApiRequestError(503, 'Backend API URL is not configured.');
+  }
+
+  const headers = new Headers(options.headers);
+  if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const session = loadStoredSession();
+  if (authRequired && session?.accessToken) {
+    headers.set('Authorization', `Bearer ${session.accessToken}`);
+  }
+
+  let res = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers,
+  });
+
+  // Auto-refresh expired JWT once
+  if (res.status === 401 && authRequired && session?.refreshToken) {
+    const refreshRes = await fetch(`${API_BASE}/api/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: session.refreshToken }),
+    });
+    if (refreshRes.ok) {
+      const refreshed = (await refreshRes.json()) as {
+        accessToken: string;
+        refreshToken: string;
+        expiresAt?: number;
+      };
+      const updatedSession: StoredStaffSession = {
+        ...session,
+        accessToken: refreshed.accessToken,
+        refreshToken: refreshed.refreshToken,
+        expiresAt: refreshed.expiresAt,
+      };
+      saveStoredSession(updatedSession);
+      headers.set('Authorization', `Bearer ${refreshed.accessToken}`);
+      res = await fetch(`${API_BASE}${path}`, {
+        ...options,
+        headers,
+      });
+    } else {
+      saveStoredSession(null);
+    }
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  const data = contentType.includes('application/json') ? await res.json() : null;
+
+  if (!res.ok) {
+    throw new ApiRequestError(
+      res.status,
+      (data as { error?: string } | null)?.error || `Request failed (${res.status})`,
+      (data as { code?: string } | null)?.code,
+    );
+  }
+
+  return data as T;
+}
+
+export const authApi = {
+  login: (payload: { email: string; password: string; portal: 'owner' | 'manager' }) =>
+    rawFetch<{
+      session: { accessToken: string; refreshToken: string; expiresAt?: number };
+      user: AuthUser;
+    }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  me: () => rawFetch<{ user: AuthUser }>('/api/auth/me', {}, true),
+  logout: () => rawFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }, true),
+};
+
+export const publicApi = {
+  resolveQr: (token: string, r?: string | null, t?: string | null) => {
+    const params = new URLSearchParams();
+    if (r) params.set('r', r);
+    if (t) params.set('t', t);
+    const qs = params.toString();
+    return rawFetch<{
+      restaurant: { id: string; slug: string; name: string };
+      settings: RestaurantSettings;
+      table: TableInfo & { qrSessionId: string };
+      categories: MenuCategoryRecord[];
+      menuItems: MenuItem[];
+      orders: Order[];
+    }>(`/api/public/qr/${encodeURIComponent(token)}${qs ? `?${qs}` : ''}`);
+  },
+
+  getOrdersByToken: (token: string) =>
+    rawFetch<{ orders: Order[] }>(`/api/public/orders/${encodeURIComponent(token)}`),
+
+  placeOrder: (payload: {
+    qrToken: string;
+    restaurantSlug?: string;
+    tableId?: string;
+    customerName: string;
+    orderType: OrderType;
+    paymentMethod: PaymentMethod;
+    kitchenNote: string;
+    idempotencyKey: string;
+    items: Array<{
+      menuItemId: string;
+      quantity: number;
+      customizationIds: string[];
+      specialInstructions: string;
+    }>;
+  }) =>
+    rawFetch<{ order: Order; deduplicated: boolean }>('/api/public/orders', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  requestWaiter: (payload: {
+    qrToken: string;
+    requestType: 'waiter' | 'bill' | 'water' | 'cutlery' | 'other';
+    reason: string;
+  }) =>
+    rawFetch<{ waiterRequest: WaiterCall }>('/api/public/waiter-requests', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+};
+
+export const managerApi = {
+  getWorkspace: () =>
+    rawFetch<{
+      restaurant: { id: string; slug: string; name: string };
+      settings: Pick<RestaurantSettings, 'currencySymbol' | 'taxRatePercent' | 'serviceChargePercent'>;
+      tables: TableInfo[];
+      orders: Order[];
+      waiterCalls: WaiterCall[];
+      menuItems: MenuItem[];
+    }>('/api/manager/workspace', {}, true),
+
+  getOrders: (filters: {
+    status?: string;
+    orderType?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    search?: string;
+  }) => {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v) params.set(k, v);
+    });
+    const qs = params.toString();
+    return rawFetch<{ orders: Order[] }>(`/api/manager/orders${qs ? `?${qs}` : ''}`, {}, true);
+  },
+
+  updateOrderStatus: (orderId: string, status: OrderStatus, note?: string) =>
+    rawFetch<{ order: Order }>(
+      `/api/manager/orders/${orderId}/status`,
+      { method: 'PATCH', body: JSON.stringify({ status, note }) },
+      true,
+    ),
+
+  toggleItemPrepared: (orderId: string, itemId: string) =>
+    rawFetch<{ item: { id: string; is_prepared: boolean } }>(
+      `/api/manager/orders/${orderId}/items/${itemId}/prepared`,
+      { method: 'PATCH' },
+      true,
+    ),
+
+  updatePriority: (orderId: string, priority: OrderPriority) =>
+    rawFetch<{ order: { id: string; priority: OrderPriority } }>(
+      `/api/manager/orders/${orderId}/priority`,
+      { method: 'PATCH', body: JSON.stringify({ priority }) },
+      true,
+    ),
+
+  updateEta: (orderId: string, estimatedMinutes: number) =>
+    rawFetch<{ id: string; estimatedMinutes: number }>(
+      `/api/manager/orders/${orderId}/eta`,
+      { method: 'PATCH', body: JSON.stringify({ estimatedMinutes }) },
+      true,
+    ),
+
+  updateWaiterRequest: (id: string, status: 'pending' | 'acknowledged' | 'resolved') =>
+    rawFetch<{ waiterRequest: { id: string; status: string } }>(
+      `/api/manager/waiter-requests/${id}`,
+      { method: 'PATCH', body: JSON.stringify({ status }) },
+      true,
+    ),
+
+  toggleAvailability: (menuItemId: string, available: boolean) =>
+    rawFetch<{ id: string; available: boolean }>(
+      `/api/manager/menu/${menuItemId}/availability`,
+      { method: 'PATCH', body: JSON.stringify({ available }) },
+      true,
+    ),
+};
+
+export const ownerApi = {
+  getBootstrap: () =>
+    rawFetch<{
+      settings: RestaurantSettings;
+      categories: MenuCategoryRecord[];
+      menuItems: MenuItem[];
+      tables: TableInfo[];
+      orders: Order[];
+      waiterCalls: WaiterCall[];
+      staff: StaffMember[];
+    }>('/api/owner/bootstrap', {}, true),
+
+  getAnalytics: (period: 'daily' | 'weekly' | 'monthly') =>
+    rawFetch<OwnerAnalyticsResponse>(`/api/owner/analytics?period=${period}`, {}, true),
+
+  updateOrderPayment: (orderId: string, paymentStatus: PaymentStatus) =>
+    rawFetch<{ id: string; paymentStatus: PaymentStatus }>(
+      `/api/owner/orders/${orderId}/payment`,
+      { method: 'PATCH', body: JSON.stringify({ paymentStatus }) },
+      true,
+    ),
+
+  createCategory: (payload: { name: string; sortOrder: number; isActive: boolean }) =>
+    rawFetch<{ category: MenuCategoryRecord }>(
+      '/api/owner/categories',
+      { method: 'POST', body: JSON.stringify(payload) },
+      true,
+    ),
+
+  deleteCategory: (id: string) =>
+    rawFetch<{ ok: boolean }>(`/api/owner/categories/${id}`, { method: 'DELETE' }, true),
+
+  uploadMenuImage: (file: File) => {
+    const form = new FormData();
+    form.append('image', file);
+    return rawFetch<{ imageUrl: string }>(
+      '/api/owner/menu/upload-image',
+      { method: 'POST', body: form },
+      true,
+    );
+  },
+
+  createMenuItem: (payload: Omit<MenuItem, 'id'>) =>
+    rawFetch<{ menuItem: MenuItem }>(
+      '/api/owner/menu',
+      { method: 'POST', body: JSON.stringify(payload) },
+      true,
+    ),
+
+  updateMenuItem: (id: string, patch: Partial<MenuItem>) =>
+    rawFetch<{ menuItem: MenuItem }>(
+      `/api/owner/menu/${id}`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+      true,
+    ),
+
+  deleteMenuItem: (id: string) =>
+    rawFetch<{ ok: boolean }>(`/api/owner/menu/${id}`, { method: 'DELETE' }, true),
+
+  createTable: (payload: {
+    number: number;
+    label: string;
+    capacity: number;
+    zone: TableInfo['zone'];
+    status: TableInfo['status'];
+    isActive: boolean;
+  }) =>
+    rawFetch<{ table: TableInfo }>(
+      '/api/owner/tables',
+      { method: 'POST', body: JSON.stringify(payload) },
+      true,
+    ),
+
+  updateTable: (id: string, patch: Partial<TableInfo>) =>
+    rawFetch<{ table: Partial<TableInfo> }>(
+      `/api/owner/tables/${id}`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+      true,
+    ),
+
+  deleteTable: (id: string) =>
+    rawFetch<{ ok: boolean }>(`/api/owner/tables/${id}`, { method: 'DELETE' }, true),
+
+  regenerateQr: (tableId: string) =>
+    rawFetch<{ token: string; qrGeneratedAt: string }>(
+      `/api/owner/tables/${tableId}/regenerate-qr`,
+      { method: 'POST' },
+      true,
+    ),
+
+  regenerateAllQr: () =>
+    rawFetch<{ sessions: Array<{ table_id: string; token: string; created_at: string }> }>(
+      '/api/owner/tables/regenerate-all-qr',
+      { method: 'POST' },
+      true,
+    ),
+
+  updateSettings: (patch: Partial<RestaurantSettings>) =>
+    rawFetch<{ ok: boolean }>(
+      '/api/owner/settings',
+      { method: 'PATCH', body: JSON.stringify(patch) },
+      true,
+    ),
+
+  getStaff: () => rawFetch<{ staff: StaffMember[] }>('/api/owner/staff', {}, true),
+
+  createStaff: (payload: {
+    fullName: string;
+    email: string;
+    password: string;
+    role: 'manager' | 'owner';
+  }) =>
+    rawFetch<{ staffMember: StaffMember }>(
+      '/api/owner/staff',
+      { method: 'POST', body: JSON.stringify(payload) },
+      true,
+    ),
+
+  updateStaff: (id: string, patch: { role?: 'manager' | 'owner'; isActive?: boolean }) =>
+    rawFetch<{ staffMember: { id: string; role: string; is_active: boolean } }>(
+      `/api/owner/staff/${id}`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+      true,
+    ),
+
+  deleteStaff: (id: string) =>
+    rawFetch<{ ok: boolean }>(`/api/owner/staff/${id}`, { method: 'DELETE' }, true),
+};

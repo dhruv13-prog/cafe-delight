@@ -8,6 +8,7 @@ import {
   Receipt,
   Settings,
   ShoppingBag,
+  Users,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ const NAV_ITEMS = [
   { to: '/owner/tables', label: 'Tables & QR Codes', icon: QrCode, end: false },
   { to: '/owner/receipts', label: 'Billing & Receipts', icon: Receipt, end: false },
   { to: '/owner/analytics', label: 'Analytics', icon: BarChart3, end: false },
+  { to: '/owner/staff', label: 'Staff & Managers', icon: Users, end: false },
   { to: '/owner/settings', label: 'Settings', icon: Settings, end: false },
 ];
 
