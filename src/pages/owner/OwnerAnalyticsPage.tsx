@@ -15,11 +15,7 @@ import {
 } from 'recharts';
 import { TrendingUp } from 'lucide-react';
 import { useTadkaStore } from '../../context/TadkaStoreContext';
-import {
-  DAILY_REVENUE_SERIES,
-  MONTHLY_REVENUE_SERIES,
-  WEEKLY_REVENUE_SERIES,
-} from '../../services/seedData';
+import { directStaff } from '../../services/supabaseDirect';
 import type { OwnerAnalyticsResponse } from '../../types/domain';
 import { formatCurrency } from '../../utils/formatters';
 
@@ -37,82 +33,22 @@ export const OwnerAnalyticsPage: React.FC = () => {
     void fetchOwnerAnalytics(period).then((res) => {
       if (res) setLiveData(res);
     });
-  }, [isLiveBackend, period, fetchOwnerAnalytics, db.orders.length]);
+  }, [isLiveBackend, period, fetchOwnerAnalytics, db.orders]);
 
-  const chartData = useMemo(() => {
-    if (isLiveBackend && liveData) {
-      return liveData.series;
-    }
-    if (period === 'daily') {
-      return DAILY_REVENUE_SERIES.map((d) => ({
-        label: d.day,
-        revenue: d.revenue,
-        orders: d.orders,
-      }));
-    }
-    if (period === 'weekly') {
-      return WEEKLY_REVENUE_SERIES.map((w) => ({
-        label: w.week,
-        revenue: w.revenue,
-        orders: w.orders,
-      }));
-    }
-    return MONTHLY_REVENUE_SERIES.map((m) => ({
-      label: m.month,
-      revenue: m.revenue,
-      orders: m.orders,
-    }));
-  }, [isLiveBackend, liveData, period]);
+  const fallbackAnalytics = useMemo(
+    () => directStaff.computeAnalyticsFromOrders(db.orders, period),
+    [db.orders, period],
+  );
+  const analytics = liveData ?? fallbackAnalytics;
 
-  const paymentBreakdown = useMemo(() => {
-    if (isLiveBackend && liveData) return liveData.paymentBreakdown;
-    const map = new Map<string, number>();
-    db.orders
-      .filter((o) => o.status !== 'cancelled')
-      .forEach((o) => {
-        map.set(o.paymentMethod, (map.get(o.paymentMethod) ?? 0) + o.total);
-      });
-    return Array.from(map.entries()).map(([name, value]) => ({ name, value }));
-  }, [isLiveBackend, liveData, db.orders]);
+  const chartData = analytics.series;
+  const paymentBreakdown = analytics.paymentBreakdown;
+  const bestSelling = analytics.bestSelling;
 
-  const bestSelling = useMemo(() => {
-    if (isLiveBackend && liveData) return liveData.bestSelling;
-    const qtyMap = new Map<string, { name: string; qty: number; rev: number }>();
-    db.orders
-      .filter((o) => o.status !== 'cancelled')
-      .forEach((o) =>
-        o.items.forEach((i) => {
-          const prev = qtyMap.get(i.menuItemId) ?? { name: i.name, qty: 0, rev: 0 };
-          qtyMap.set(i.menuItemId, {
-            name: i.name,
-            qty: prev.qty + i.quantity,
-            rev: prev.rev + i.quantity * i.unitPrice,
-          });
-        }),
-      );
-    return Array.from(qtyMap.values())
-      .sort((a, b) => b.rev - a.rev)
-      .slice(0, 6);
-  }, [isLiveBackend, liveData, db.orders]);
-
-  const nonCancelled = db.orders.filter((o) => o.status !== 'cancelled');
-  const avgOrderValue = isLiveBackend && liveData
-    ? liveData.summary.avgOrderValue
-    : nonCancelled.length === 0
-      ? 0
-      : Math.round(nonCancelled.reduce((s, o) => s + o.total, 0) / nonCancelled.length);
-
-  const totalRev = isLiveBackend && liveData
-    ? liveData.summary.totalRevenue
-    : nonCancelled.reduce((s, o) => s + o.total, 0);
-
-  const completedCnt = isLiveBackend && liveData
-    ? liveData.summary.completedOrders
-    : db.orders.filter((o) => o.status === 'completed' || o.status === 'served').length;
-
-  const cancelledCnt = isLiveBackend && liveData
-    ? liveData.summary.cancelledOrders
-    : db.orders.filter((o) => o.status === 'cancelled').length;
+  const avgOrderValue = analytics.summary.avgOrderValue;
+  const totalRev = analytics.summary.totalRevenue;
+  const completedCnt = analytics.summary.completedOrders;
+  const cancelledCnt = analytics.summary.cancelledOrders;
 
   return (
     <div className="space-y-6">
@@ -167,10 +103,10 @@ export const OwnerAnalyticsPage: React.FC = () => {
         <div className="rounded-2xl border border-stone-200 bg-white p-5">
           <p className="text-xs font-semibold text-stone-500">Orders Breakdown</p>
           <p className="mt-2 text-2xl font-extrabold text-amber-700">
-            {isLiveBackend && liveData ? liveData.summary.totalOrders : db.orders.length} Orders
+            {analytics.summary.totalOrders} Orders
           </p>
           <p className="mt-1 text-xs text-stone-500">
-            {isLiveBackend && liveData ? liveData.summary.activeOrders : db.orders.filter((o) => !['completed', 'cancelled'].includes(o.status)).length} active in kitchen right now
+            {analytics.summary.activeOrders} active in kitchen right now
           </p>
         </div>
       </div>
@@ -209,23 +145,29 @@ export const OwnerAnalyticsPage: React.FC = () => {
           <h2 className="font-bold text-charcoal-950">Payment Mix</h2>
           <p className="mb-4 text-xs text-stone-500">Revenue share by payment method</p>
           <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={paymentBreakdown}
-                  dataKey="value"
-                  nameKey="name"
-                  innerRadius={52}
-                  outerRadius={82}
-                  paddingAngle={4}
-                >
-                  {paymentBreakdown.map((entry, idx) => (
-                    <Cell key={entry.name} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip />
-              </PieChart>
-            </ResponsiveContainer>
+            {paymentBreakdown.length === 0 ? (
+              <div className="flex h-full items-center justify-center rounded-xl border border-dashed border-stone-200 text-xs text-stone-500">
+                No payment data yet.
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={paymentBreakdown}
+                    dataKey="value"
+                    nameKey="name"
+                    innerRadius={52}
+                    outerRadius={82}
+                    paddingAngle={4}
+                  >
+                    {paymentBreakdown.map((entry, idx) => (
+                      <Cell key={entry.name} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
+                    ))}
+                  </Pie>
+                  <Tooltip />
+                </PieChart>
+              </ResponsiveContainer>
+            )}
           </div>
           <div className="flex flex-wrap justify-center gap-3 text-xs">
             {paymentBreakdown.map((p, idx) => (
@@ -261,25 +203,31 @@ export const OwnerAnalyticsPage: React.FC = () => {
         <div className="rounded-2xl border border-stone-200 bg-white p-5 lg:col-span-6">
           <h2 className="font-bold text-charcoal-950">Best-Selling Products</h2>
           <div className="mt-4 space-y-3">
-            {bestSelling.map((prod, idx) => (
-              <div
-                key={prod.name}
-                className="flex items-center justify-between rounded-xl border border-stone-100 bg-stone-50/70 px-4 py-2.5 text-sm"
-              >
-                <div className="flex items-center gap-3">
-                  <span className="flex h-6 w-6 items-center justify-center rounded-md bg-forest-900 font-mono text-xs font-bold text-amber-300">
-                    {idx + 1}
-                  </span>
-                  <div>
-                    <p className="font-bold text-charcoal-950">{prod.name}</p>
-                    <p className="text-xs text-stone-500">{prod.qty} units ordered</p>
-                  </div>
-                </div>
-                <span className="font-mono text-xs font-extrabold text-forest-900">
-                  {formatCurrency(prod.rev, db.settings.currencySymbol)}
-                </span>
+            {bestSelling.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-stone-200 py-10 text-center text-xs text-stone-500">
+                No product sales recorded yet.
               </div>
-            ))}
+            ) : (
+              bestSelling.map((prod, idx) => (
+                <div
+                  key={prod.name}
+                  className="flex items-center justify-between rounded-xl border border-stone-100 bg-stone-50/70 px-4 py-2.5 text-sm"
+                >
+                  <div className="flex items-center gap-3">
+                    <span className="flex h-6 w-6 items-center justify-center rounded-md bg-forest-900 font-mono text-xs font-bold text-amber-300">
+                      {idx + 1}
+                    </span>
+                    <div>
+                      <p className="font-bold text-charcoal-950">{prod.name}</p>
+                      <p className="text-xs text-stone-500">{prod.qty} units ordered</p>
+                    </div>
+                  </div>
+                  <span className="font-mono text-xs font-extrabold text-forest-900">
+                    {formatCurrency(prod.rev, db.settings.currencySymbol)}
+                  </span>
+                </div>
+              ))
+            )}
           </div>
         </div>
       </div>

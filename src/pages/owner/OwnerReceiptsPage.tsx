@@ -48,6 +48,11 @@ export const OwnerReceiptsPage: React.FC = () => {
         </div>
       </div>
 
+      {db.orders.length === 0 ? (
+        <div className="rounded-3xl border border-dashed border-stone-300 bg-white p-12 text-center text-sm text-stone-500">
+          No receipts yet. Receipts will appear automatically as customers place orders.
+        </div>
+      ) : (
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {db.orders.map((order) => (
           <div
@@ -126,6 +131,7 @@ export const OwnerReceiptsPage: React.FC = () => {
           </div>
         ))}
       </div>
+      )}
 
       <ReceiptModal
         order={selectedOrder}

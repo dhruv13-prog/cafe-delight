@@ -66,6 +66,13 @@ const ORDER_SELECT = `
     selected_customizations,
     special_instructions,
     is_prepared
+  ),
+  order_status_history (
+    id,
+    from_status,
+    to_status,
+    note,
+    created_at
   )
 `;
 

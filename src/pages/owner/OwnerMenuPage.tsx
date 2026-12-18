@@ -47,7 +47,7 @@ export const OwnerMenuPage: React.FC = () => {
         <div>
           <h1 className="font-display text-3xl font-bold text-espresso-950">Menu Management</h1>
           <p className="mt-1 text-sm text-stone-500">
-            Changes sync immediately to every Customer QR menu across Cafe Delight.
+            Changes sync immediately to every Customer QR menu across {db.settings.name}.
           </p>
         </div>
 
@@ -164,6 +164,13 @@ export const OwnerMenuPage: React.FC = () => {
       </div>
 
       {/* Menu Grid */}
+      {filtered.length === 0 ? (
+        <div className="rounded-3xl border border-dashed border-stone-300 bg-white p-12 text-center text-sm text-stone-500">
+          {db.menuItems.length === 0
+            ? 'No menu items in the database yet. Click "Add Menu Item" to create your first dish.'
+            : 'No dishes match your current filter.'}
+        </div>
+      ) : (
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {filtered.map((item) => (
           <div
@@ -227,6 +234,7 @@ export const OwnerMenuPage: React.FC = () => {
           </div>
         ))}
       </div>
+      )}
 
       <MenuItemFormModal
         open={modalOpen}

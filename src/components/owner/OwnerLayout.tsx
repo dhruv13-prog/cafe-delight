@@ -1,15 +1,57 @@
 import React, { useState } from 'react';
 import { Link, Navigate, Outlet, useLocation } from 'react-router-dom';
-import { ChefHat, ExternalLink, Menu, RotateCcw } from 'lucide-react';
+import { ChefHat, ExternalLink, Menu, ShieldAlert } from 'lucide-react';
 import { useTadkaStore } from '../../context/TadkaStoreContext';
 import { OwnerSidebar } from './OwnerSidebar';
 
 export const OwnerLayout: React.FC = () => {
-  const { db, resetDemoData } = useTadkaStore();
+  const { db, isAuthHydrating } = useTadkaStore();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const location = useLocation();
 
+  if (isAuthHydrating) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-stone-50 text-charcoal-950">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-forest-900 border-t-transparent" />
+          <p className="text-xs font-semibold text-stone-500">Verifying owner session...</p>
+        </div>
+      </div>
+    );
+  }
+
   if (!db.auth.ownerAuthenticated) {
+    if (db.auth.kitchenAuthenticated) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-stone-50 px-4 text-charcoal-950">
+          <div className="w-full max-w-md rounded-3xl border border-stone-200 bg-white p-8 text-center shadow-xl">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-50 text-rose-600">
+              <ShieldAlert className="h-7 w-7" />
+            </div>
+            <h1 className="mt-5 font-display text-2xl font-bold text-espresso-950">
+              Access Denied
+            </h1>
+            <p className="mt-2 text-sm text-stone-500">
+              Your account has Kitchen Manager permissions and cannot access the Owner Console.
+            </p>
+            <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
+              <Link
+                to="/kitchen"
+                className="rounded-xl bg-forest-900 px-5 py-2.5 text-xs font-bold text-cream-50 hover:bg-forest-800 transition"
+              >
+                Return to Kitchen Dashboard
+              </Link>
+              <Link
+                to="/owner/login"
+                className="rounded-xl border border-stone-200 bg-white px-5 py-2.5 text-xs font-bold text-charcoal-900 hover:bg-stone-50 transition"
+              >
+                Owner Login
+              </Link>
+            </div>
+          </div>
+        </div>
+      );
+    }
     return <Navigate to="/owner/login" state={{ from: location.pathname }} replace />;
   }
 
@@ -58,16 +100,8 @@ export const OwnerLayout: React.FC = () => {
               to="/"
               className="hidden md:inline-flex items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-bold text-charcoal-900 hover:border-forest-800"
             >
-              Demo Hub
+              Home
             </Link>
-            <button
-              type="button"
-              onClick={resetDemoData}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-forest-900/10 px-3 py-1.5 text-xs font-bold text-forest-900 hover:bg-forest-900/15"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Reset Demo</span>
-            </button>
           </div>
         </header>
 

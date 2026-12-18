@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import {
   BellRing,
   Check,
@@ -12,8 +12,8 @@ import {
   Maximize2,
   Minimize2,
   PackageX,
-  PlusCircle,
   Search,
+  ShieldAlert,
   Table2,
   Volume2,
   VolumeX,
@@ -28,29 +28,6 @@ type FilterTab = 'active' | OrderStatus;
 type ViewMode = 'grid' | 'board';
 type DateRangeFilter = 'all' | 'today' | 'yesterday' | '7d';
 
-function playChime() {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(660, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.14);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.36);
-  } catch {
-    // ignore
-  }
-}
-
 const BOARD_COLUMNS: { status: OrderStatus; title: string; dotCls: string }[] = [
   { status: 'new', title: '1. New Orders', dotCls: 'bg-rose-500' },
   { status: 'accepted', title: '2. Accepted', dotCls: 'bg-amber-400' },
@@ -62,11 +39,11 @@ export const KitchenDashboardPage: React.FC = () => {
   const {
     db,
     isLiveBackend,
+    isAuthHydrating,
     updateOrderStatus,
     toggleOrderItemPrepared,
     updateOrderEstimatedMinutes,
     toggleOrderPriority,
-    simulateIncomingOrder,
     acknowledgeWaiterCall,
     resolveWaiterCall,
     toggleMenuItemAvailability,
@@ -169,7 +146,49 @@ export const KitchenDashboardPage: React.FC = () => {
       .sort((a, b) => b.qty - a.qty);
   }, [db.orders]);
 
+  if (isAuthHydrating) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-charcoal-950 text-cream-50">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-amber-400 border-t-transparent" />
+          <p className="text-xs font-semibold text-stone-400">Verifying kitchen session...</p>
+        </div>
+      </div>
+    );
+  }
+
   if (!db.auth.kitchenAuthenticated) {
+    if (db.auth.ownerAuthenticated) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-charcoal-950 px-4 text-cream-50">
+          <div className="w-full max-w-md rounded-3xl border border-white/10 bg-charcoal-900 p-8 text-center shadow-2xl">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-500/20 text-rose-400">
+              <ShieldAlert className="h-7 w-7" />
+            </div>
+            <h1 className="mt-5 font-display text-2xl font-bold text-cream-50">
+              Access Denied
+            </h1>
+            <p className="mt-2 text-sm text-stone-400">
+              Owner accounts cannot access the Kitchen Manager dashboard. Sign in with a Kitchen Manager account.
+            </p>
+            <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
+              <Link
+                to="/owner"
+                className="rounded-xl bg-amber-gold px-5 py-2.5 text-xs font-bold text-espresso-950 hover:bg-amber-warm transition"
+              >
+                Return to Owner Dashboard
+              </Link>
+              <Link
+                to="/kitchen/login"
+                className="rounded-xl border border-white/15 bg-white/5 px-5 py-2.5 text-xs font-bold text-cream-100 hover:bg-white/10 transition"
+              >
+                Kitchen Login
+              </Link>
+            </div>
+          </div>
+        </div>
+      );
+    }
     return <Navigate to="/kitchen/login" replace />;
   }
 
@@ -192,12 +211,6 @@ export const KitchenDashboardPage: React.FC = () => {
     } catch {
       // ignore
     }
-  };
-
-  const handleSimulateOrder = () => {
-    if (soundEnabled) playChime();
-    simulateIncomingOrder();
-    setFilter('active');
   };
 
   const tabs: { key: FilterTab; label: string; count: number }[] = [
@@ -291,17 +304,6 @@ export const KitchenDashboardPage: React.FC = () => {
               )}
             </button>
 
-            {!isLiveBackend && (
-              <button
-                type="button"
-                onClick={handleSimulateOrder}
-                className="inline-flex items-center gap-2 rounded-xl bg-amber-gold px-3.5 py-2 text-xs font-extrabold text-espresso-950 shadow-lg hover:bg-amber-warm transition"
-              >
-                <PlusCircle className="h-4 w-4" />
-                <span className="hidden sm:inline">Simulate New Order</span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={() => setSoundEnabled((s) => !s)}
@@ -322,8 +324,8 @@ export const KitchenDashboardPage: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => {
-                void logoutKitchen();
+              onClick={async () => {
+                await logoutKitchen();
                 navigate('/');
               }}
               className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-charcoal-800 px-3 py-2 text-xs font-bold text-stone-200 hover:bg-rose-500/20 hover:text-rose-200 transition"
@@ -754,7 +756,12 @@ export const KitchenDashboardPage: React.FC = () => {
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
-              {db.tables.map((t) => {
+              {db.tables.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-white/10 py-10 text-center text-xs text-stone-400">
+                  No tables loaded.
+                </div>
+              ) : (
+                db.tables.map((t) => {
                 const tableActiveOrders = db.orders.filter(
                   (o) =>
                     (o.tableId === t.id || o.tableNumber === t.number) &&
@@ -794,8 +801,9 @@ export const KitchenDashboardPage: React.FC = () => {
                       </span>
                     </div>
                   </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
         </div>
@@ -828,7 +836,12 @@ export const KitchenDashboardPage: React.FC = () => {
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
-              {db.menuItems.map((item) => (
+              {db.menuItems.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-white/10 py-10 text-center text-xs text-stone-400">
+                  No menu items loaded.
+                </div>
+              ) : (
+                db.menuItems.map((item) => (
                 <div
                   key={item.id}
                   className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-charcoal-950 px-3.5 py-2.5"
@@ -849,7 +862,8 @@ export const KitchenDashboardPage: React.FC = () => {
                     {item.available ? 'In Stock' : '86 / Sold Out'}
                   </button>
                 </div>
-              ))}
+                ))
+              )}
             </div>
           </div>
         </div>

@@ -70,7 +70,7 @@ export const CustomerMenuPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isLiveBackend, tableToken, queryR, queryT]);
+  }, [isLiveBackend, tableToken, queryR, queryT, resolveAndLoadCustomerQr]);
 
   // Realtime menu availability updates when connected to Supabase
   useEffect(() => {
@@ -148,7 +148,28 @@ export const CustomerMenuPage: React.FC = () => {
     );
   }
 
-  if (qrState.status === 'invalid' || qrState.status === 'error') {
+  if (qrState.status === 'error') {
+    return (
+      <div className="min-h-screen bg-espresso-950 text-cream-50 flex flex-col items-center justify-center p-6 text-center">
+        <div className="w-full max-w-md rounded-3xl border border-amber-400/25 bg-espresso-900/90 p-8 shadow-2xl">
+          <h1 className="font-display text-2xl font-bold text-cream-50">Unable to Load Menu</h1>
+          <p className="mt-2 text-sm text-cream-200/80">{qrState.message}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setQrState({ status: 'loading' });
+              void resolveAndLoadCustomerQr(tableToken, queryR, queryT).then(setQrState);
+            }}
+            className="mt-6 rounded-xl bg-amber-gold px-5 py-2.5 text-xs font-extrabold text-espresso-950 hover:bg-amber-warm transition"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (qrState.status === 'invalid') {
     return (
       <TableQrValidationView
         reason="invalid"
@@ -229,7 +250,7 @@ export const CustomerMenuPage: React.FC = () => {
               to="/"
               className="hidden lg:inline-flex items-center rounded-full border border-cream-50/10 px-3 py-2 text-[11px] font-medium text-cream-200/70 hover:text-cream-50"
             >
-              Demo Hub
+              Home
             </Link>
           </nav>
         </header>
@@ -266,13 +287,15 @@ export const CustomerMenuPage: React.FC = () => {
                 <ChevronRight className="h-4 w-4" />
               </button>
 
-              <button
-                type="button"
-                onClick={() => scrollToSection(specialsRef)}
-                className="inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-white/5 px-5 py-3 text-sm font-semibold text-cream-50 backdrop-blur-md transition hover:border-amber-300 hover:bg-white/10"
-              >
-                Our Specials
-              </button>
+              {specialsAndPopular.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => scrollToSection(specialsRef)}
+                  className="inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-white/5 px-5 py-3 text-sm font-semibold text-cream-50 backdrop-blur-md transition hover:border-amber-300 hover:bg-white/10"
+                >
+                  Our Specials
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -281,6 +304,7 @@ export const CustomerMenuPage: React.FC = () => {
       {/* ===================================================================== */}
       {/* OUR SPECIALS & POPULAR DISHES                                         */}
       {/* ===================================================================== */}
+      {specialsAndPopular.length > 0 && (
       <section ref={specialsRef} className="mx-auto max-w-7xl px-4 pt-14 sm:px-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -348,6 +372,7 @@ export const CustomerMenuPage: React.FC = () => {
           ))}
         </div>
       </section>
+      )}
 
       {/* ===================================================================== */}
       {/* FULL MENU EXPLORER                                                    */}
@@ -419,7 +444,15 @@ export const CustomerMenuPage: React.FC = () => {
         </div>
 
         {/* Menu Grid */}
-        {filteredItems.length === 0 ? (
+        {db.menuItems.length === 0 ? (
+          <div className="mt-10 rounded-3xl border border-dashed border-stone-300 bg-white p-12 text-center">
+            <UtensilsCrossed className="mx-auto h-10 w-10 text-stone-300" />
+            <h3 className="mt-3 text-lg font-bold text-charcoal-950">Menu Unavailable</h3>
+            <p className="mt-1 text-sm text-stone-500">
+              No menu items are currently available. Please ask restaurant staff for assistance.
+            </p>
+          </div>
+        ) : filteredItems.length === 0 ? (
           <div className="mt-10 rounded-3xl border border-dashed border-stone-300 bg-white p-12 text-center">
             <UtensilsCrossed className="mx-auto h-10 w-10 text-stone-300" />
             <h3 className="mt-3 text-lg font-bold text-charcoal-950">No matching dishes found</h3>

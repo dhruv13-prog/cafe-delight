@@ -197,7 +197,11 @@ publicRouter.get('/qr/:token', async (req, res, next) => {
         last_scanned_at: new Date().toISOString(),
         scan_count: session.scan_count + 1,
       })
-      .eq('id', session.id);
+      .eq('id', session.id)
+      .then(
+        () => {},
+        () => {},
+      );
 
     const [settingsRes, categoriesRes, itemsRes, ordersRes] = await Promise.all([
       supabaseAdmin

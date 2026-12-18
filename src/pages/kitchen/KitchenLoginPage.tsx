@@ -5,7 +5,7 @@ import { useTadkaStore } from '../../context/TadkaStoreContext';
 import { TadkaLogo } from '../../components/brand/TadkaLogo';
 
 export const KitchenLoginPage: React.FC = () => {
-  const { db, isLiveBackend, loginKitchen } = useTadkaStore();
+  const { db, isLiveBackend, isAuthHydrating, loginKitchen } = useTadkaStore();
   const navigate = useNavigate();
 
   const [id, setId] = useState('');
@@ -14,10 +14,10 @@ export const KitchenLoginPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (db.auth.kitchenAuthenticated) {
+    if (!isAuthHydrating && db.auth.kitchenAuthenticated) {
       navigate('/kitchen', { replace: true });
     }
-  }, [db.auth.kitchenAuthenticated, navigate]);
+  }, [isAuthHydrating, db.auth.kitchenAuthenticated, navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,7 +42,7 @@ export const KitchenLoginPage: React.FC = () => {
           to="/"
           className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-cream-100 hover:bg-white/10"
         >
-          <ArrowLeft className="h-3.5 w-3.5" /> Back to Demo Hub
+          <ArrowLeft className="h-3.5 w-3.5" /> Back to Home
         </Link>
         <TadkaLogo variant="light" size="sm" />
       </div>
@@ -56,9 +56,7 @@ export const KitchenLoginPage: React.FC = () => {
           Kitchen &amp; Manager Login
         </h1>
         <p className="mt-1.5 text-sm text-stone-400">
-          {isLiveBackend
-            ? `Sign in with your ${db.settings.name} staff email and password.`
-            : `Station #1 — ${db.settings.name}. Kitchen staff have access strictly to live order preparation controls.`}
+          Sign in with your {db.settings.name} kitchen manager ID or email and password.
         </p>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">

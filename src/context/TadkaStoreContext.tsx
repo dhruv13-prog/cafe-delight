@@ -8,14 +8,13 @@ import {
   ownerApi,
   publicApi,
   saveStoredSession,
+  setAuthExpiredListener,
 } from '../services/apiClient';
-import { createSeedDatabase } from '../services/seedData';
-import { TADKA_STORAGE_KEY, tadkaRepository } from '../services/storageAdapter';
 import { isSupabaseConfigured, supabaseClient } from '../services/supabaseClient';
-import { directAuth, directPublic, directStaff } from '../services/supabaseDirect';
+import { broadcastRealtime, directAuth, directPublic, directStaff } from '../services/supabaseDirect';
 import type {
+  AuthUser,
   CartItem,
-  MenuCategoryRecord,
   MenuItem,
   Order,
   OrderPriority,
@@ -26,13 +25,11 @@ import type {
   PaymentStatus,
   RestaurantSettings,
   SelectedCustomization,
-  StaffMember,
   TableInfo,
   TadkaDatabase,
   ToastMessage,
   WaiterCall,
 } from '../types/domain';
-import { generateSecureTableToken } from '../utils/qrTokens';
 
 export type CustomerQrLookupState =
   | { status: 'loading' }
@@ -44,6 +41,7 @@ export type CustomerQrLookupState =
 interface TadkaStoreContextValue {
   db: TadkaDatabase;
   isLiveBackend: boolean;
+  isAuthHydrating: boolean;
   isStaffHydrating: boolean;
   cartsByTable: Record<string, CartItem[]>;
   toasts: ToastMessage[];
@@ -85,7 +83,6 @@ interface TadkaStoreContextValue {
   updateOrderEstimatedMinutes: (orderId: string, minutes: number) => Promise<void>;
   toggleOrderPriority: (orderId: string) => Promise<void>;
   markOrderPaymentStatus: (orderId: string, paymentStatus: PaymentStatus) => Promise<void>;
-  simulateIncomingOrder: () => Order;
 
   // Waiter calls
   requestWaiter: (
@@ -132,14 +129,44 @@ interface TadkaStoreContextValue {
   logoutKitchen: () => Promise<void>;
   refreshManagerWorkspace: () => Promise<void>;
   refreshOwnerWorkspace: () => Promise<void>;
-
-  // Demo reset (offline/demo mode)
-  resetDemoData: () => void;
 }
 
 const CART_STORAGE_KEY = 'tadka_table_carts_v1';
 const useDirectSupabase = !isBackendConfigured && isSupabaseConfigured;
 const isLiveCloud = isBackendConfigured || isSupabaseConfigured;
+
+function createEmptyDatabase(): TadkaDatabase {
+  const stored = isBackendConfigured ? loadStoredSession() : null;
+  return {
+    settings: {
+      restaurantId: '',
+      name: 'Table Tadka',
+      brandSubtitle: '',
+      tagline: '',
+      address: '',
+      phone: '',
+      email: '',
+      openingHours: '',
+      taxRatePercent: 5,
+      serviceChargePercent: 0,
+      currencySymbol: '₹',
+      gstNumber: '',
+      wifiPassword: '',
+    },
+    categories: [],
+    menuItems: [],
+    tables: [],
+    orders: [],
+    waiterCalls: [],
+    customers: [],
+    staff: [],
+    auth: {
+      ownerAuthenticated: stored?.user.role === 'owner',
+      kitchenAuthenticated: stored?.user.role === 'manager',
+      currentUser: stored?.user ?? null,
+    },
+  };
+}
 
 const TadkaStoreContext = createContext<TadkaStoreContextValue | null>(null);
 
@@ -153,25 +180,15 @@ function loadCarts(): Record<string, CartItem[]> {
 }
 
 export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [db, setDb] = useState<TadkaDatabase>(() => {
-    const initial = tadkaRepository.load(createSeedDatabase);
-    if (isBackendConfigured) {
-      const stored = loadStoredSession();
-      return {
-        ...initial,
-        auth: {
-          ownerAuthenticated: stored?.user.role === 'owner',
-          kitchenAuthenticated:
-            stored?.user.role === 'manager' || stored?.user.role === 'owner',
-          currentUser: stored?.user ?? null,
-        },
-      };
-    }
-    return initial;
-  });
+  const [db, setDb] = useState<TadkaDatabase>(() => createEmptyDatabase());
 
   const [cartsByTable, setCartsByTable] = useState<Record<string, CartItem[]>>(() => loadCarts());
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [isAuthHydrating, setIsAuthHydrating] = useState<boolean>(() => {
+    if (useDirectSupabase) return true;
+    if (isBackendConfigured && Boolean(loadStoredSession())) return true;
+    return false;
+  });
   const [isStaffHydrating, setIsStaffHydrating] = useState(false);
 
   const pushToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
@@ -186,13 +203,6 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Persist DB locally only in local/demo mode
-  useEffect(() => {
-    if (!isLiveCloud) {
-      tadkaRepository.save(db);
-    }
-  }, [db]);
-
   // Persist carts locally per browser
   useEffect(() => {
     try {
@@ -202,17 +212,9 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, [cartsByTable]);
 
-  // Cross-tab sync in local/demo mode
+  // Cross-tab cart sync
   useEffect(() => {
-    if (isLiveCloud) return;
     const onStorage = (e: StorageEvent) => {
-      if (e.key === TADKA_STORAGE_KEY && e.newValue) {
-        try {
-          setDb(JSON.parse(e.newValue) as TadkaDatabase);
-        } catch {
-          // ignore
-        }
-      }
       if (e.key === CART_STORAGE_KEY && e.newValue) {
         try {
           setCartsByTable(JSON.parse(e.newValue) as Record<string, CartItem[]>);
@@ -225,138 +227,232 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
-  const refreshOwnerWorkspace = useCallback(async () => {
-    if (!isLiveCloud) return;
-    setIsStaffHydrating(true);
-    try {
-      if (isBackendConfigured) {
-        const data = await ownerApi.getBootstrap();
-        setDb((prev) => ({
-          ...prev,
-          settings: data.settings,
-          categories: data.categories,
-          menuItems: data.menuItems,
-          tables: data.tables,
-          orders: data.orders,
-          waiterCalls: data.waiterCalls,
-          staff: data.staff,
-        }));
-      } else if (db.auth.currentUser) {
-        const data = await directStaff.loadWorkspace(db.auth.currentUser);
-        setDb((prev) => ({ ...prev, ...data }));
+  const refreshOwnerWorkspace = useCallback(
+    async (userOverride?: AuthUser) => {
+      if (!isLiveCloud) return;
+      const activeUser = userOverride ?? db.auth.currentUser;
+      setIsStaffHydrating(true);
+      try {
+        if (isBackendConfigured) {
+          const data = await ownerApi.getBootstrap();
+          setDb((prev) => ({
+            ...prev,
+            settings: data.settings,
+            categories: data.categories,
+            menuItems: data.menuItems,
+            tables: data.tables,
+            orders: data.orders,
+            waiterCalls: data.waiterCalls,
+            staff: data.staff,
+          }));
+        } else if (activeUser) {
+          const data = await directStaff.loadWorkspace(activeUser);
+          setDb((prev) => ({ ...prev, ...data }));
+        }
+      } catch (err) {
+        if (err instanceof ApiRequestError && err.status === 401) {
+          saveStoredSession(null);
+          setDb((prev) => ({
+            ...prev,
+            auth: { ownerAuthenticated: false, kitchenAuthenticated: false, currentUser: null },
+          }));
+        }
+      } finally {
+        setIsStaffHydrating(false);
       }
-    } catch (err) {
-      if (err instanceof ApiRequestError && err.status === 401) {
-        saveStoredSession(null);
-        setDb((prev) => ({
-          ...prev,
-          auth: { ownerAuthenticated: false, kitchenAuthenticated: false, currentUser: null },
-        }));
-      }
-    } finally {
-      setIsStaffHydrating(false);
-    }
-  }, [db.auth.currentUser]);
+    },
+    [db.auth.currentUser],
+  );
 
-  const refreshManagerWorkspace = useCallback(async () => {
-    if (!isLiveCloud) return;
-    setIsStaffHydrating(true);
-    try {
-      if (isBackendConfigured) {
-        const data = await managerApi.getWorkspace();
-        setDb((prev) => ({
-          ...prev,
-          settings: {
-            ...prev.settings,
-            restaurantUuid: data.restaurant.id,
-            restaurantId: data.restaurant.slug,
-            name: data.restaurant.name,
-            currencySymbol: data.settings.currencySymbol,
-            taxRatePercent: data.settings.taxRatePercent,
-            serviceChargePercent: data.settings.serviceChargePercent,
-          },
-          tables: data.tables,
-          orders: data.orders,
-          waiterCalls: data.waiterCalls,
-          menuItems: data.menuItems,
-        }));
-      } else if (db.auth.currentUser) {
-        const data = await directStaff.loadWorkspace(db.auth.currentUser);
-        setDb((prev) => ({ ...prev, ...data }));
+  const refreshManagerWorkspace = useCallback(
+    async (userOverride?: AuthUser) => {
+      if (!isLiveCloud) return;
+      const activeUser = userOverride ?? db.auth.currentUser;
+      setIsStaffHydrating(true);
+      try {
+        if (isBackendConfigured) {
+          const data = await managerApi.getWorkspace();
+          setDb((prev) => ({
+            ...prev,
+            settings: {
+              ...prev.settings,
+              restaurantUuid: data.restaurant.id,
+              restaurantId: data.restaurant.slug,
+              name: data.restaurant.name,
+              currencySymbol: data.settings.currencySymbol,
+              taxRatePercent: data.settings.taxRatePercent,
+              serviceChargePercent: data.settings.serviceChargePercent,
+            },
+            tables: data.tables,
+            orders: data.orders,
+            waiterCalls: data.waiterCalls,
+            menuItems: data.menuItems,
+          }));
+        } else if (activeUser) {
+          const data = await directStaff.loadWorkspace(activeUser);
+          setDb((prev) => ({ ...prev, ...data }));
+        }
+      } catch (err) {
+        if (err instanceof ApiRequestError && err.status === 401) {
+          saveStoredSession(null);
+          setDb((prev) => ({
+            ...prev,
+            auth: { ownerAuthenticated: false, kitchenAuthenticated: false, currentUser: null },
+          }));
+        }
+      } finally {
+        setIsStaffHydrating(false);
       }
-    } catch (err) {
-      if (err instanceof ApiRequestError && err.status === 401) {
-        saveStoredSession(null);
-        setDb((prev) => ({
-          ...prev,
-          auth: { ownerAuthenticated: false, kitchenAuthenticated: false, currentUser: null },
-        }));
-      }
-    } finally {
-      setIsStaffHydrating(false);
-    }
-  }, [db.auth.currentUser]);
+    },
+    [db.auth.currentUser],
+  );
 
-  // Rehydrate staff session on initial mount if stored
+  // Sync expired API sessions back to context state
   useEffect(() => {
-    if (!isLiveCloud) return;
-    if (useDirectSupabase) {
-      void directAuth.getCurrentSessionUser().then(async (user) => {
-        if (!user) return;
-        const workspace = await directStaff.loadWorkspace(user);
-        setDb((prev) => ({
-          ...prev,
-          ...workspace,
-          auth: {
-            ownerAuthenticated: user.role === 'owner',
-            kitchenAuthenticated: user.role === 'manager' || user.role === 'owner',
-            currentUser: user,
-          },
-        }));
-      });
+    setAuthExpiredListener(() => {
+      setDb((prev) => ({
+        ...prev,
+        auth: { ownerAuthenticated: false, kitchenAuthenticated: false, currentUser: null },
+      }));
+    });
+    return () => setAuthExpiredListener(null);
+  }, []);
+
+  // Rehydrate staff session once on initial mount if stored
+  useEffect(() => {
+    if (!isLiveCloud) {
+      setIsAuthHydrating(false);
       return;
     }
 
+    let cancelled = false;
+
+    if (useDirectSupabase) {
+      void (async () => {
+        try {
+          const user = await directAuth.getCurrentSessionUser();
+          if (!user || cancelled) return;
+          const workspace = await directStaff.loadWorkspace(user);
+          if (cancelled) return;
+          setDb((prev) => ({
+            ...prev,
+            ...workspace,
+            auth: {
+              ownerAuthenticated: user.role === 'owner',
+              kitchenAuthenticated: user.role === 'manager',
+              currentUser: user,
+            },
+          }));
+        } catch {
+          if (!cancelled) {
+            setDb((prev) => ({
+              ...prev,
+              auth: { ownerAuthenticated: false, kitchenAuthenticated: false, currentUser: null },
+            }));
+          }
+        } finally {
+          if (!cancelled) setIsAuthHydrating(false);
+        }
+      })();
+
+      const authSub = supabaseClient?.auth.onAuthStateChange((event) => {
+        if (event === 'SIGNED_OUT') {
+          setDb((prev) => ({
+            ...prev,
+            auth: { ownerAuthenticated: false, kitchenAuthenticated: false, currentUser: null },
+          }));
+        }
+      });
+
+      return () => {
+        cancelled = true;
+        authSub?.data.subscription.unsubscribe();
+      };
+    }
+
     const stored = loadStoredSession();
-    if (!stored) return;
-    authApi
+    if (!stored) {
+      setIsAuthHydrating(false);
+      return;
+    }
+
+    void authApi
       .me()
-      .then(({ user }) => {
+      .then(async ({ user }) => {
+        if (cancelled) return;
         setDb((prev) => ({
           ...prev,
           auth: {
             ownerAuthenticated: user.role === 'owner',
-            kitchenAuthenticated: user.role === 'manager' || user.role === 'owner',
+            kitchenAuthenticated: user.role === 'manager',
             currentUser: user,
           },
         }));
         if (user.role === 'owner') {
-          void refreshOwnerWorkspace();
+          await refreshOwnerWorkspace(user);
         } else {
-          void refreshManagerWorkspace();
+          await refreshManagerWorkspace(user);
         }
       })
       .catch(() => {
         saveStoredSession(null);
-        setDb((prev) => ({
-          ...prev,
-          auth: { ownerAuthenticated: false, kitchenAuthenticated: false, currentUser: null },
-        }));
+        if (!cancelled) {
+          setDb((prev) => ({
+            ...prev,
+            auth: { ownerAuthenticated: false, kitchenAuthenticated: false, currentUser: null },
+          }));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsAuthHydrating(false);
       });
-  }, [refreshManagerWorkspace, refreshOwnerWorkspace]);
 
-  // Supabase Realtime subscription for authenticated staff (Owner or Manager)
+    return () => {
+      cancelled = true;
+    };
+    // Run strictly once on initial mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Supabase Realtime + controlled polling fallback for authenticated staff (Owner or Manager)
   useEffect(() => {
-    if (!isLiveCloud || !supabaseClient) return;
+    if (!isLiveCloud) return;
     const restaurantUuid =
       db.auth.currentUser?.restaurantId || db.settings.restaurantUuid;
     const isStaff = db.auth.ownerAuthenticated || db.auth.kitchenAuthenticated;
-    if (!isStaff || !restaurantUuid) return;
+    if (!isStaff) return;
 
     const refreshCurrentStaff = () => {
       if (db.auth.ownerAuthenticated) void refreshOwnerWorkspace();
       else if (db.auth.kitchenAuthenticated) void refreshManagerWorkspace();
     };
+
+    let realtimeSubscribed = false;
+
+    const onVisibilityOrOnline = () => {
+      if (document.visibilityState === 'visible') {
+        refreshCurrentStaff();
+      }
+    };
+    window.addEventListener('online', refreshCurrentStaff);
+    document.addEventListener('visibilitychange', onVisibilityOrOnline);
+
+    // Controlled polling fallback (fast 8s when Realtime is unavailable, 20s safety sync when subscribed)
+    let pollTicks = 0;
+    const pollInterval = window.setInterval(() => {
+      pollTicks += 1;
+      if (!realtimeSubscribed || pollTicks % 3 === 0) {
+        refreshCurrentStaff();
+      }
+    }, 8000);
+
+    if (!supabaseClient || !restaurantUuid) {
+      return () => {
+        window.clearInterval(pollInterval);
+        window.removeEventListener('online', refreshCurrentStaff);
+        document.removeEventListener('visibilitychange', onVisibilityOrOnline);
+      };
+    }
 
     const channel = supabaseClient
       .channel(`restaurant:${restaurantUuid}`)
@@ -383,7 +479,9 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         if (!updated) return;
         setDb((prev) => ({
           ...prev,
-          orders: prev.orders.map((o) => (o.id === updated.id ? updated : o)),
+          orders: prev.orders.some((o) => o.id === updated.id)
+            ? prev.orders.map((o) => (o.id === updated.id ? updated : o))
+            : [updated, ...prev.orders],
         }));
       })
       .on('broadcast', { event: 'order:item_updated' }, ({ payload }) => {
@@ -399,6 +497,33 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                   ),
                 }
               : o,
+          ),
+        }));
+      })
+      .on('broadcast', { event: 'order:priority_updated' }, ({ payload }) => {
+        const p = payload as { id: string; priority: OrderPriority };
+        setDb((prev) => ({
+          ...prev,
+          orders: prev.orders.map((o) =>
+            o.id === p.id ? { ...o, priority: p.priority } : o,
+          ),
+        }));
+      })
+      .on('broadcast', { event: 'order:eta_updated' }, ({ payload }) => {
+        const p = payload as { id: string; estimatedMinutes: number };
+        setDb((prev) => ({
+          ...prev,
+          orders: prev.orders.map((o) =>
+            o.id === p.id ? { ...o, estimatedMinutes: p.estimatedMinutes } : o,
+          ),
+        }));
+      })
+      .on('broadcast', { event: 'order:payment_updated' }, ({ payload }) => {
+        const p = payload as { id: string; paymentStatus: PaymentStatus };
+        setDb((prev) => ({
+          ...prev,
+          orders: prev.orders.map((o) =>
+            o.id === p.id ? { ...o, paymentStatus: p.paymentStatus } : o,
           ),
         }));
       })
@@ -452,9 +577,17 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         { event: '*', schema: 'public', table: 'tables', filter: `restaurant_id=eq.${restaurantUuid}` },
         refreshCurrentStaff,
       )
-      .subscribe();
+      .subscribe((status) => {
+        realtimeSubscribed = status === 'SUBSCRIBED';
+        if (status === 'SUBSCRIBED') {
+          refreshCurrentStaff();
+        }
+      });
 
     return () => {
+      window.clearInterval(pollInterval);
+      window.removeEventListener('online', refreshCurrentStaff);
+      document.removeEventListener('visibilitychange', onVisibilityOrOnline);
       void supabaseClient?.removeChannel(channel);
     };
   }, [
@@ -474,13 +607,10 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       t?: string | null,
     ): Promise<CustomerQrLookupState> => {
       if (!isLiveCloud) {
-        if (!tableToken) return { status: 'invalid' };
-        if (r && r !== db.settings.restaurantId) return { status: 'invalid' };
-        const found = db.tables.find((tb) => tb.token === tableToken);
-        if (!found) return { status: 'invalid' };
-        if (t && t !== found.id) return { status: 'invalid' };
-        if (!found.isActive) return { status: 'inactive', table: found };
-        return { status: 'valid', table: found };
+        return {
+          status: 'error',
+          message: 'Backend is not configured. Connect Supabase or the Express API.',
+        };
       }
 
       try {
@@ -497,7 +627,12 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             : [data.table, ...prev.tables],
           orders: [
             ...data.orders,
-            ...prev.orders.filter((o) => !data.orders.some((no) => no.id === o.id)),
+            ...prev.orders.filter(
+              (o) =>
+                o.tableId !== data.table.id &&
+                o.tableToken !== tableToken &&
+                !data.orders.some((no) => no.id === o.id),
+            ),
           ],
         }));
         return { status: 'valid', table: data.table };
@@ -513,20 +648,18 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
         const msg = err instanceof Error ? err.message : 'Unable to reach restaurant server.';
         if (msg.includes('TABLE_UNAVAILABLE')) return { status: 'inactive' };
-        if (msg.includes('INVALID_QR')) return { status: 'invalid' };
+        if (msg.includes('INVALID_QR') || msg.includes('EXPIRED_QR')) return { status: 'invalid' };
         if (msg.includes('PGRST202') || msg.includes('PGRST205') || msg.includes('schema cache')) {
-          if (!tableToken) return { status: 'invalid' };
-          if (r && r !== db.settings.restaurantId) return { status: 'invalid' };
-          const found = db.tables.find((tb) => tb.token === tableToken);
-          if (!found) return { status: 'invalid' };
-          if (t && t !== found.id) return { status: 'invalid' };
-          if (!found.isActive) return { status: 'inactive', table: found };
-          return { status: 'valid', table: found };
+          return {
+            status: 'error',
+            message:
+              'Database QR functions are not initialized in Supabase. Run supabase/ALL_IN_ONE_SETUP.sql in your Supabase SQL Editor.',
+          };
         }
         return { status: 'error', message: msg };
       }
     },
-    [db.settings.restaurantId, db.tables],
+    [],
   );
 
   const refreshCustomerOrders = useCallback(
@@ -540,7 +673,9 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           ...prev,
           orders: [
             ...orders,
-            ...prev.orders.filter((o) => !orders.some((no) => no.id === o.id)),
+            ...prev.orders.filter(
+              (o) => o.tableToken !== tableToken && !orders.some((no) => no.id === o.id),
+            ),
           ],
         }));
       } catch {
@@ -563,6 +698,13 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       selectedCustomizations: SelectedCustomization[],
       specialInstructions: string,
     ) => {
+      if (!item.available || quantity <= 0) {
+        pushToast({
+          title: `${item.name} is currently unavailable`,
+          variant: 'warning',
+        });
+        return;
+      }
       const custSignature = selectedCustomizations
         .map((c) => c.id)
         .sort()
@@ -684,11 +826,23 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             const refreshed = await directPublic.resolveQr(tableToken);
             const createdOrder =
               refreshed.orders.find((o) => o.id === rpc.order_id) ?? refreshed.orders[0] ?? null;
+            if (!createdOrder) {
+              throw new Error('Order could not be confirmed in Supabase.');
+            }
+            if (!rpc.deduplicated && refreshed.settings.restaurantUuid) {
+              broadcastRealtime(`restaurant:${refreshed.settings.restaurantUuid}`, 'order:created', {
+                order: createdOrder,
+              });
+            }
             setDb((prev) => ({
               ...prev,
               orders: [
                 ...refreshed.orders,
-                ...prev.orders.filter((o) => !refreshed.orders.some((no) => no.id === o.id)),
+                ...prev.orders.filter(
+                  (o) =>
+                    o.tableToken !== tableToken &&
+                    !refreshed.orders.some((no) => no.id === o.id),
+                ),
               ],
             }));
             clearCart(tableToken);
@@ -716,117 +870,31 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           });
           return resp.order;
         } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Please try again.';
-          const schemaMissing =
-            useDirectSupabase &&
-            (msg.includes('PGRST202') || msg.includes('PGRST205') || msg.includes('schema cache'));
-          if (!schemaMissing) {
-            pushToast({
-              title: 'Could not place order',
-              description: msg,
-              variant: 'error',
-            });
-            return null;
-          }
+          const rawMsg = err instanceof Error ? err.message : 'Please try again.';
+          const msg =
+            rawMsg.includes('PGRST202') || rawMsg.includes('PGRST205') || rawMsg.includes('schema cache')
+              ? 'Database ordering functions are not initialized in Supabase. Run supabase/ALL_IN_ONE_SETUP.sql.'
+              : rawMsg;
+          pushToast({
+            title: 'Could not place order',
+            description: msg,
+            variant: 'error',
+          });
+          return null;
         }
       }
 
-      // Offline / Demo Mode
-      const table = db.tables.find((t) => t.token === tableToken && t.isActive);
-      if (!table) {
-        pushToast({
-          title: 'Invalid or inactive table QR',
-          description: 'Please rescan a valid active table QR code.',
-          variant: 'error',
-        });
-        return null;
-      }
-
-      const orderItems = cart.map((line) => {
-        const custSum = line.selectedCustomizations.reduce((s, c) => s + c.priceDelta, 0);
-        return {
-          id: `oi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          menuItemId: line.menuItemId,
-          name: line.name,
-          quantity: line.quantity,
-          unitPrice: line.basePrice + custSum,
-          selectedCustomizations: line.selectedCustomizations,
-          specialInstructions: line.specialInstructions || undefined,
-        };
-      });
-
-      const subtotal = orderItems.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
-      const taxAmount = Math.round((subtotal * db.settings.taxRatePercent) / 100);
-      const serviceChargeAmount = Math.round(
-        (subtotal * (db.settings.serviceChargePercent ?? 0)) / 100,
-      );
-      const total = subtotal + taxAmount + serviceChargeAmount;
-
-      const nextNum =
-        db.orders.reduce((max, o) => {
-          const parsed = Number(o.orderNumber.replace(/\D/g, ''));
-          return Number.isFinite(parsed) && parsed > max ? parsed : max;
-        }, 1046) + 1;
-
-      const now = new Date().toISOString();
-      const newOrder: Order = {
-        id: `ord-${nextNum}-${Date.now()}`,
-        restaurantId: db.settings.restaurantId,
-        orderNumber: `CD-${nextNum}`,
-        tableId: table.id,
-        tableNumber: table.number,
-        tableToken: table.token,
-        customerName: customerName.trim() || `Table ${String(table.number).padStart(2, '0')} Guest`,
-        orderType,
-        status: 'new',
-        priority: 'normal',
-        items: orderItems,
-        statusHistory: [
-          {
-            id: `hist-${Date.now()}`,
-            fromStatus: null,
-            toStatus: 'new',
-            note: 'Order placed via QR menu',
-            createdAt: now,
-          },
-        ],
-        subtotal,
-        taxAmount,
-        serviceChargeAmount,
-        discountAmount: 0,
-        total,
-        paymentMethod,
-        paymentStatus: paymentMethod === 'Cash' ? 'Pending' : 'Paid',
-        createdAt: now,
-        updatedAt: now,
-        estimatedMinutes: 15,
-        kitchenNote: notes?.trim() || undefined,
-      };
-
-      setDb((prev) => ({
-        ...prev,
-        orders: [newOrder, ...prev.orders],
-        tables: prev.tables.map((t) =>
-          t.id === table.id ? { ...t, status: 'occupied' } : t,
-        ),
-      }));
-
-      clearCart(tableToken);
       pushToast({
-        title: `Order ${newOrder.orderNumber} Placed!`,
-        description: `Table ${String(table.number).padStart(2, '0')} order sent to the ${db.settings.name} kitchen.`,
-        variant: 'success',
+        title: 'Backend not configured',
+        description: 'Connect Supabase or the Express API to place orders.',
+        variant: 'error',
       });
-      return newOrder;
+      return null;
     },
     [
       cartsByTable,
       clearCart,
-      db.orders,
-      db.settings.name,
       db.settings.restaurantId,
-      db.settings.serviceChargePercent,
-      db.settings.taxRatePercent,
       db.tables,
       pushToast,
     ],
@@ -834,135 +902,109 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const updateOrderStatus = useCallback(
     async (orderId: string, status: OrderStatus, note?: string) => {
-      if (isBackendConfigured || (useDirectSupabase && db.auth.currentUser)) {
-        try {
-          const order = useDirectSupabase && db.auth.currentUser
-            ? await directStaff.updateOrderStatus(db.auth.currentUser, orderId, status, note)
-            : (await managerApi.updateOrderStatus(orderId, status, note)).order;
-          setDb((prev) => ({
-            ...prev,
-            orders: prev.orders.map((o) => (o.id === orderId ? order : o)),
-          }));
-          pushToast({
-            title: `Order ${order.orderNumber} → ${status.toUpperCase()}`,
-            variant: 'info',
-          });
-        } catch (err) {
-          pushToast({
-            title: 'Status update failed',
-            description: err instanceof Error ? err.message : 'Unable to transition order.',
-            variant: 'error',
-          });
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({
+          title: 'Authentication required',
+          description: 'Please sign in with a connected backend to update order status.',
+          variant: 'error',
+        });
         return;
       }
-
-      const now = new Date().toISOString();
-      setDb((prev) => ({
-        ...prev,
-        orders: prev.orders.map((o) =>
-          o.id === orderId
-            ? {
-                ...o,
-                status,
-                cancellationReason:
-                  status === 'cancelled' ? note || 'Cancelled by kitchen manager' : o.cancellationReason,
-                updatedAt: now,
-                statusHistory: [
-                  ...(o.statusHistory ?? []),
-                  {
-                    id: `hist-${Date.now()}`,
-                    fromStatus: o.status,
-                    toStatus: status,
-                    note,
-                    createdAt: now,
-                  },
-                ],
-              }
-            : o,
-        ),
-      }));
-      pushToast({
-        title: `Order marked ${status}`,
-        description: 'Updated across Customer, Kitchen & Owner views.',
-        variant: 'info',
-      });
+      try {
+        const order = useDirectSupabase && db.auth.currentUser
+          ? await directStaff.updateOrderStatus(db.auth.currentUser, orderId, status, note)
+          : (await managerApi.updateOrderStatus(orderId, status, note)).order;
+        setDb((prev) => ({
+          ...prev,
+          orders: prev.orders.map((o) => (o.id === orderId ? order : o)),
+        }));
+        pushToast({
+          title: `Order ${order.orderNumber} → ${status.toUpperCase()}`,
+          variant: 'info',
+        });
+      } catch (err) {
+        pushToast({
+          title: 'Status update failed',
+          description: err instanceof Error ? err.message : 'Unable to transition order.',
+          variant: 'error',
+        });
+      }
     },
     [db.auth.currentUser, pushToast],
   );
 
   const toggleOrderItemPrepared = useCallback(
     async (orderId: string, itemIndex: number) => {
-      if (isBackendConfigured || (useDirectSupabase && db.auth.currentUser)) {
-        const order = db.orders.find((o) => o.id === orderId);
-        const targetItem = order?.items[itemIndex];
-        if (!targetItem?.id) return;
-        try {
-          const nextPrepared = useDirectSupabase
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
+      }
+      const order = db.orders.find((o) => o.id === orderId);
+      const targetItem = order?.items[itemIndex];
+      if (!targetItem?.id) return;
+      try {
+        const nextPrepared =
+          useDirectSupabase && db.auth.currentUser
             ? await directStaff.toggleItemPrepared(
+                db.auth.currentUser,
                 orderId,
                 targetItem.id,
                 Boolean(targetItem.isPrepared),
               )
             : (await managerApi.toggleItemPrepared(orderId, targetItem.id)).item.is_prepared;
-          setDb((prev) => ({
-            ...prev,
-            orders: prev.orders.map((o) =>
-              o.id === orderId
-                ? {
-                    ...o,
-                    items: o.items.map((it, idx) =>
-                      idx === itemIndex ? { ...it, isPrepared: nextPrepared } : it,
-                    ),
-                  }
-                : o,
-            ),
-          }));
-        } catch (err) {
-          pushToast({
-            title: 'Could not update item prep state',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-        }
-        return;
+        setDb((prev) => ({
+          ...prev,
+          orders: prev.orders.map((o) =>
+            o.id === orderId
+              ? {
+                  ...o,
+                  items: o.items.map((it, idx) =>
+                    idx === itemIndex ? { ...it, isPrepared: nextPrepared } : it,
+                  ),
+                }
+              : o,
+          ),
+        }));
+      } catch (err) {
+        pushToast({
+          title: 'Could not update item prep state',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
       }
-
-      const now = new Date().toISOString();
-      setDb((prev) => ({
-        ...prev,
-        orders: prev.orders.map((o) => {
-          if (o.id !== orderId) return o;
-          const updatedItems = o.items.map((item, idx) =>
-            idx === itemIndex ? { ...item, isPrepared: !item.isPrepared } : item,
-          );
-          return { ...o, items: updatedItems, updatedAt: now };
-        }),
-      }));
     },
-    [db.orders, pushToast],
+    [db.auth.currentUser, db.orders, pushToast],
   );
 
   const updateOrderEstimatedMinutes = useCallback(
     async (orderId: string, minutes: number) => {
       const clamped = Math.max(5, Math.min(90, minutes));
-      if (isBackendConfigured || (useDirectSupabase && db.auth.currentUser)) {
-        try {
-          if (useDirectSupabase) await directStaff.updateOrderEta(orderId, clamped);
-          else await managerApi.updateEta(orderId, clamped);
-        } catch {
-          return;
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
       }
-      setDb((prev) => ({
-        ...prev,
-        orders: prev.orders.map((o) =>
-          o.id === orderId ? { ...o, estimatedMinutes: clamped } : o,
-        ),
-      }));
-      pushToast({ title: `Prep ETA updated to ${clamped} mins`, variant: 'info' });
+      try {
+        if (useDirectSupabase && db.auth.currentUser) {
+          await directStaff.updateOrderEta(db.auth.currentUser, orderId, clamped);
+        } else {
+          await managerApi.updateEta(orderId, clamped);
+        }
+        setDb((prev) => ({
+          ...prev,
+          orders: prev.orders.map((o) =>
+            o.id === orderId ? { ...o, estimatedMinutes: clamped } : o,
+          ),
+        }));
+        pushToast({ title: `Prep ETA updated to ${clamped} mins`, variant: 'info' });
+      } catch (err) {
+        pushToast({
+          title: 'Could not update prep ETA',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+      }
     },
-    [pushToast],
+    [db.auth.currentUser, pushToast],
   );
 
   const toggleOrderPriority = useCallback(
@@ -970,123 +1012,60 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const current = db.orders.find((o) => o.id === orderId);
       if (!current) return;
       const nextPriority: OrderPriority = current.priority === 'rush' ? 'normal' : 'rush';
-      if (isBackendConfigured || (useDirectSupabase && db.auth.currentUser)) {
-        try {
-          if (useDirectSupabase) await directStaff.updateOrderPriority(orderId, nextPriority);
-          else await managerApi.updatePriority(orderId, nextPriority);
-        } catch {
-          return;
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
       }
-      setDb((prev) => ({
-        ...prev,
-        orders: prev.orders.map((o) =>
-          o.id === orderId ? { ...o, priority: nextPriority } : o,
-        ),
-      }));
+      try {
+        if (useDirectSupabase && db.auth.currentUser) {
+          await directStaff.updateOrderPriority(db.auth.currentUser, orderId, nextPriority);
+        } else {
+          await managerApi.updatePriority(orderId, nextPriority);
+        }
+        setDb((prev) => ({
+          ...prev,
+          orders: prev.orders.map((o) =>
+            o.id === orderId ? { ...o, priority: nextPriority } : o,
+          ),
+        }));
+      } catch (err) {
+        pushToast({
+          title: 'Could not update priority',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+      }
     },
-    [db.orders],
+    [db.auth.currentUser, db.orders, pushToast],
   );
 
   const markOrderPaymentStatus = useCallback(
     async (orderId: string, paymentStatus: PaymentStatus) => {
-      if (isBackendConfigured || (useDirectSupabase && db.auth.currentUser)) {
-        try {
-          if (useDirectSupabase) await directStaff.updateOrderPayment(orderId, paymentStatus);
-          else await ownerApi.updateOrderPayment(orderId, paymentStatus);
-        } catch (err) {
-          pushToast({
-            title: 'Payment update failed',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-          return;
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
       }
-      setDb((prev) => ({
-        ...prev,
-        orders: prev.orders.map((o) => (o.id === orderId ? { ...o, paymentStatus } : o)),
-      }));
-      pushToast({ title: `Payment marked ${paymentStatus}`, variant: 'success' });
+      try {
+        if (useDirectSupabase && db.auth.currentUser) {
+          await directStaff.updateOrderPayment(db.auth.currentUser, orderId, paymentStatus);
+        } else {
+          await ownerApi.updateOrderPayment(orderId, paymentStatus);
+        }
+        setDb((prev) => ({
+          ...prev,
+          orders: prev.orders.map((o) => (o.id === orderId ? { ...o, paymentStatus } : o)),
+        }));
+        pushToast({ title: `Payment marked ${paymentStatus}`, variant: 'success' });
+      } catch (err) {
+        pushToast({
+          title: 'Payment update failed',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+      }
     },
-    [pushToast],
+    [db.auth.currentUser, pushToast],
   );
-
-  const simulateIncomingOrder = useCallback((): Order => {
-    const availableItems = db.menuItems.filter((m) => m.available);
-    const pick1 = availableItems[Math.floor(Math.random() * availableItems.length)] ?? db.menuItems[0];
-    const pick2 =
-      availableItems[Math.floor(Math.random() * availableItems.length)] ??
-      db.menuItems[db.menuItems.length - 1];
-    const randomTable = db.tables[Math.floor(Math.random() * db.tables.length)] ?? db.tables[0];
-
-    const nextNum =
-      db.orders.reduce((max, o) => {
-        const parsed = Number(o.orderNumber.replace(/\D/g, ''));
-        return Number.isFinite(parsed) && parsed > max ? parsed : max;
-      }, 1046) + 1;
-
-    const items = [
-      {
-        menuItemId: pick1.id,
-        name: pick1.name,
-        quantity: 1,
-        unitPrice: pick1.price,
-        selectedCustomizations: [],
-      },
-      {
-        menuItemId: pick2.id,
-        name: pick2.name,
-        quantity: 2,
-        unitPrice: pick2.price,
-        selectedCustomizations: [],
-        specialInstructions: 'Table walk-in rush',
-      },
-    ];
-    const subtotal = items.reduce((s, i) => s + i.unitPrice * i.quantity, 0);
-    const taxAmount = Math.round((subtotal * db.settings.taxRatePercent) / 100);
-    const total = subtotal + taxAmount;
-    const now = new Date().toISOString();
-
-    const simulated: Order = {
-      id: `ord-${nextNum}-${Date.now()}`,
-      restaurantId: db.settings.restaurantId,
-      orderNumber: `CD-${nextNum}`,
-      tableId: randomTable.id,
-      tableNumber: randomTable.number,
-      tableToken: randomTable.token,
-      customerName: 'Walk-in Guest',
-      orderType: 'Dine-In',
-      status: 'new',
-      priority: Math.random() > 0.5 ? 'rush' : 'normal',
-      items,
-      subtotal,
-      taxAmount,
-      discountAmount: 0,
-      total,
-      paymentMethod: 'UPI',
-      paymentStatus: 'Paid',
-      createdAt: now,
-      updatedAt: now,
-      estimatedMinutes: 14,
-    };
-
-    setDb((prev) => ({
-      ...prev,
-      orders: [simulated, ...prev.orders],
-      tables: prev.tables.map((t) =>
-        t.token === randomTable.token ? { ...t, status: 'occupied' } : t,
-      ),
-    }));
-
-    pushToast({
-      title: `New Order ${simulated.orderNumber} — Table ${simulated.tableNumber}`,
-      description: `${pick1.name} & ${pick2.name}`,
-      variant: 'warning',
-    });
-
-    return simulated;
-  }, [db.menuItems, db.orders, db.settings.restaurantId, db.settings.taxRatePercent, db.tables, pushToast]);
 
   const requestWaiter = useCallback(
     async (
@@ -1094,112 +1073,110 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       reason: string,
       requestType: 'waiter' | 'bill' | 'water' | 'cutlery' | 'other' = 'waiter',
     ) => {
-      if (isLiveCloud) {
-        try {
-          const waiterRequest = useDirectSupabase
-            ? await directPublic.requestWaiter(tableToken, requestType, reason)
-            : (
-                await publicApi.requestWaiter({
-                  qrToken: tableToken,
-                  requestType,
-                  reason,
-                })
-              ).waiterRequest;
-          setDb((prev) => ({
-            ...prev,
-            waiterCalls: [waiterRequest, ...prev.waiterCalls],
-          }));
-          pushToast({
-            title: `Request sent for Table ${waiterRequest.tableNumber}`,
-            description: reason,
-            variant: 'info',
-          });
-          return;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : '';
-          const schemaMissing =
-            useDirectSupabase &&
-            (msg.includes('PGRST202') || msg.includes('PGRST205') || msg.includes('schema cache'));
-          if (!schemaMissing) {
-            pushToast({
-              title: 'Request failed',
-              description: err instanceof Error ? err.message : undefined,
-              variant: 'error',
-            });
-            return;
-          }
-        }
+      if (!isLiveCloud) {
+        pushToast({
+          title: 'Request unavailable',
+          description: 'Backend is not configured.',
+          variant: 'error',
+        });
+        return;
       }
-
-      const table = db.tables.find((t) => t.token === tableToken);
-      if (!table) return;
-      const call: WaiterCall = {
-        id: `wc-${Date.now()}`,
-        tableId: table.id,
-        tableNumber: table.number,
-        tableToken,
-        requestType,
-        reason,
-        status: 'pending',
-        createdAt: new Date().toISOString(),
-      };
-      setDb((prev) => ({
-        ...prev,
-        waiterCalls: [call, ...prev.waiterCalls],
-      }));
-      pushToast({
-        title: `Server notified for Table ${table.number}`,
-        description: reason,
-        variant: 'info',
-      });
+      try {
+        const waiterRequest = useDirectSupabase
+          ? await directPublic.requestWaiter(tableToken, requestType, reason)
+          : (
+              await publicApi.requestWaiter({
+                qrToken: tableToken,
+                requestType,
+                reason,
+              })
+            ).waiterRequest;
+        if (useDirectSupabase && db.settings.restaurantUuid) {
+          broadcastRealtime(`restaurant:${db.settings.restaurantUuid}`, 'waiter:created', {
+            request: waiterRequest,
+          });
+        }
+        setDb((prev) => ({
+          ...prev,
+          waiterCalls: [waiterRequest, ...prev.waiterCalls],
+        }));
+        pushToast({
+          title: `Request sent for Table ${waiterRequest.tableNumber}`,
+          description: reason,
+          variant: 'info',
+        });
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : 'Unable to send request.';
+        const msg =
+          rawMsg.includes('PGRST202') || rawMsg.includes('PGRST205') || rawMsg.includes('schema cache')
+            ? 'Database request service is not initialized in Supabase.'
+            : rawMsg;
+        pushToast({
+          title: 'Request failed',
+          description: msg,
+          variant: 'error',
+        });
+      }
     },
-    [db.tables, pushToast],
+    [db.settings.restaurantUuid, pushToast],
   );
 
   const acknowledgeWaiterCall = useCallback(
     async (callId: string) => {
-      if (isBackendConfigured || (useDirectSupabase && db.auth.currentUser)) {
-        try {
-          if (useDirectSupabase && db.auth.currentUser) {
-            await directStaff.updateWaiterRequest(db.auth.currentUser, callId, 'acknowledged');
-          } else {
-            await managerApi.updateWaiterRequest(callId, 'acknowledged');
-          }
-        } catch {
-          return;
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
       }
-      setDb((prev) => ({
-        ...prev,
-        waiterCalls: prev.waiterCalls.map((c) =>
-          c.id === callId ? { ...c, status: 'acknowledged' } : c,
-        ),
-      }));
-      pushToast({ title: 'Request acknowledged', variant: 'info' });
+      try {
+        if (useDirectSupabase && db.auth.currentUser) {
+          await directStaff.updateWaiterRequest(db.auth.currentUser, callId, 'acknowledged');
+        } else {
+          await managerApi.updateWaiterRequest(callId, 'acknowledged');
+        }
+        setDb((prev) => ({
+          ...prev,
+          waiterCalls: prev.waiterCalls.map((c) =>
+            c.id === callId ? { ...c, status: 'acknowledged' } : c,
+          ),
+        }));
+        pushToast({ title: 'Request acknowledged', variant: 'info' });
+      } catch (err) {
+        pushToast({
+          title: 'Could not acknowledge request',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+      }
     },
     [db.auth.currentUser, pushToast],
   );
 
   const resolveWaiterCall = useCallback(
     async (callId: string) => {
-      if (isBackendConfigured || (useDirectSupabase && db.auth.currentUser)) {
-        try {
-          if (useDirectSupabase && db.auth.currentUser) {
-            await directStaff.updateWaiterRequest(db.auth.currentUser, callId, 'resolved');
-          } else {
-            await managerApi.updateWaiterRequest(callId, 'resolved');
-          }
-        } catch {
-          return;
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
       }
-      setDb((prev) => ({
-        ...prev,
-        waiterCalls: prev.waiterCalls.map((c) =>
-          c.id === callId ? { ...c, status: 'resolved' } : c,
-        ),
-      }));
-      pushToast({ title: 'Table assistance marked resolved', variant: 'success' });
+      try {
+        if (useDirectSupabase && db.auth.currentUser) {
+          await directStaff.updateWaiterRequest(db.auth.currentUser, callId, 'resolved');
+        } else {
+          await managerApi.updateWaiterRequest(callId, 'resolved');
+        }
+        setDb((prev) => ({
+          ...prev,
+          waiterCalls: prev.waiterCalls.map((c) =>
+            c.id === callId ? { ...c, status: 'resolved' } : c,
+          ),
+        }));
+        pushToast({ title: 'Table assistance marked resolved', variant: 'success' });
+      } catch (err) {
+        pushToast({
+          title: 'Could not resolve request',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+      }
     },
     [db.auth.currentUser, pushToast],
   );
@@ -1213,15 +1190,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (useDirectSupabase && db.auth.currentUser) {
         return directStaff.uploadMenuImage(db.auth.currentUser, file);
       }
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () =>
-          typeof reader.result === 'string'
-            ? resolve(reader.result)
-            : reject(new Error('Failed to read image'));
-        reader.onerror = () => reject(new Error('Failed to read image'));
-        reader.readAsDataURL(file);
-      });
+      throw new Error('Authentication required to upload menu images.');
     },
     [db.auth.currentUser],
   );
@@ -1258,13 +1227,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return;
       }
 
-      const newItem: MenuItem = { ...item, id: `item-${Date.now()}` };
-      setDb((prev) => ({ ...prev, menuItems: [newItem, ...prev.menuItems] }));
-      pushToast({
-        title: `Added "${newItem.name}" to menu`,
-        description: 'Live immediately on Customer QR menus.',
-        variant: 'success',
-      });
+      pushToast({ title: 'Authentication required', variant: 'error' });
     },
     [db.auth.currentUser, pushToast],
   );
@@ -1292,52 +1255,52 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (useDirectSupabase && db.auth.currentUser) {
         try {
           await directStaff.updateMenuItem(db.auth.currentUser, id, patch);
+          setDb((prev) => ({
+            ...prev,
+            menuItems: prev.menuItems.map((m) => (m.id === id ? { ...m, ...patch } : m)),
+          }));
+          pushToast({ title: 'Menu item updated', variant: 'success' });
         } catch (err) {
           pushToast({
             title: 'Update failed',
             description: err instanceof Error ? err.message : undefined,
             variant: 'error',
           });
-          return;
         }
+        return;
       }
 
-      setDb((prev) => ({
-        ...prev,
-        menuItems: prev.menuItems.map((m) => (m.id === id ? { ...m, ...patch } : m)),
-      }));
-      pushToast({ title: 'Menu item updated', variant: 'success' });
+      pushToast({ title: 'Authentication required', variant: 'error' });
     },
     [db.auth.currentUser, pushToast],
   );
 
   const deleteMenuItem = useCallback(
     async (id: string) => {
-      if (isBackendConfigured) {
-        try {
-          await ownerApi.deleteMenuItem(id);
-        } catch {
-          return;
-        }
-      } else if (useDirectSupabase && db.auth.currentUser) {
-        try {
-          await directStaff.deleteMenuItem(id);
-        } catch (err) {
-          pushToast({
-            title: 'Delete failed',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-          return;
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
       }
-      setDb((prev) => ({
-        ...prev,
-        menuItems: prev.menuItems.filter((m) => m.id !== id),
-      }));
-      pushToast({ title: 'Menu item removed', variant: 'info' });
+      try {
+        if (isBackendConfigured) {
+          await ownerApi.deleteMenuItem(id);
+        } else if (useDirectSupabase) {
+          await directStaff.deleteMenuItem(id);
+        }
+        setDb((prev) => ({
+          ...prev,
+          menuItems: prev.menuItems.filter((m) => m.id !== id),
+        }));
+        pushToast({ title: 'Menu item removed', variant: 'info' });
+      } catch (err) {
+        pushToast({
+          title: 'Delete failed',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+      }
     },
-    [pushToast],
+    [db.auth.currentUser, pushToast],
   );
 
   const toggleMenuItemAvailability = useCallback(
@@ -1346,39 +1309,33 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (!target) return;
       const nextAvail = !target.available;
 
-      if (isBackendConfigured) {
-        try {
-          await managerApi.toggleAvailability(id, nextAvail);
-        } catch (err) {
-          pushToast({
-            title: 'Failed to update stock',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-          return;
-        }
-      } else if (useDirectSupabase && db.auth.currentUser) {
-        try {
-          await directStaff.toggleAvailability(id, nextAvail, db.auth.currentUser.restaurantId);
-        } catch (err) {
-          pushToast({
-            title: 'Failed to update stock',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-          return;
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
       }
 
-      setDb((prev) => ({
-        ...prev,
-        menuItems: prev.menuItems.map((m) =>
-          m.id === id ? { ...m, available: nextAvail } : m,
-        ),
-      }));
-      pushToast({ title: 'Item availability updated', variant: 'info' });
+      try {
+        if (isBackendConfigured) {
+          await managerApi.toggleAvailability(id, nextAvail);
+        } else if (useDirectSupabase && db.auth.currentUser) {
+          await directStaff.toggleAvailability(id, nextAvail, db.auth.currentUser.restaurantId);
+        }
+        setDb((prev) => ({
+          ...prev,
+          menuItems: prev.menuItems.map((m) =>
+            m.id === id ? { ...m, available: nextAvail } : m,
+          ),
+        }));
+        pushToast({ title: 'Item availability updated', variant: 'info' });
+      } catch (err) {
+        pushToast({
+          title: 'Failed to update stock',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+      }
     },
-    [db.menuItems, pushToast],
+    [db.auth.currentUser, db.menuItems, pushToast],
   );
 
   const addCategory = useCallback(
@@ -1423,45 +1380,37 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return;
       }
 
-      const cat: MenuCategoryRecord = { id: `cat-${Date.now()}`, name, sortOrder, isActive: true };
-      setDb((prev) => ({ ...prev, categories: [...(prev.categories ?? []), cat] }));
-      pushToast({ title: `Category "${name}" created`, variant: 'success' });
+      pushToast({ title: 'Authentication required', variant: 'error' });
     },
     [db.auth.currentUser, pushToast],
   );
 
   const deleteCategory = useCallback(
     async (id: string) => {
-      if (isBackendConfigured) {
-        try {
-          await ownerApi.deleteCategory(id);
-        } catch (err) {
-          pushToast({
-            title: 'Cannot delete category',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-          return;
-        }
-      } else if (useDirectSupabase && db.auth.currentUser) {
-        try {
-          await directStaff.deleteCategory(id);
-        } catch (err) {
-          pushToast({
-            title: 'Cannot delete category',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-          return;
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
       }
-      setDb((prev) => ({
-        ...prev,
-        categories: (prev.categories ?? []).filter((c) => c.id !== id),
-      }));
-      pushToast({ title: 'Category deleted', variant: 'info' });
+      try {
+        if (isBackendConfigured) {
+          await ownerApi.deleteCategory(id);
+        } else if (useDirectSupabase) {
+          await directStaff.deleteCategory(id);
+        }
+        setDb((prev) => ({
+          ...prev,
+          categories: (prev.categories ?? []).filter((c) => c.id !== id),
+        }));
+        pushToast({ title: 'Category deleted', variant: 'info' });
+      } catch (err) {
+        pushToast({
+          title: 'Cannot delete category',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+      }
     },
-    [pushToast],
+    [db.auth.currentUser, pushToast],
   );
 
   const addTable = useCallback(
@@ -1510,95 +1459,67 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return;
       }
 
-      const token = generateSecureTableToken(db.settings.restaurantId, table.number);
-      const newTable: TableInfo = {
-        ...table,
-        id: `tbl-${Date.now()}`,
-        restaurantId: db.settings.restaurantId,
-        token,
-        qrGeneratedAt: new Date().toISOString(),
-      };
-      setDb((prev) => ({
-        ...prev,
-        tables: [...prev.tables, newTable].sort((a, b) => a.number - b.number),
-      }));
-      pushToast({
-        title: `Added ${newTable.label}`,
-        description: `Unique QR token (${token}) ready to download or print.`,
-        variant: 'success',
-      });
+      pushToast({ title: 'Authentication required', variant: 'error' });
     },
-    [db.auth.currentUser, db.settings.restaurantId, pushToast],
+    [db.auth.currentUser, pushToast],
   );
 
   const updateTable = useCallback(
     async (id: string, patch: Partial<TableInfo>) => {
-      if (isBackendConfigured) {
-        try {
-          await ownerApi.updateTable(id, patch);
-        } catch (err) {
-          pushToast({
-            title: 'Failed to update table',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-          return;
-        }
-      } else if (useDirectSupabase && db.auth.currentUser) {
-        try {
-          await directStaff.updateTable(id, patch);
-        } catch (err) {
-          pushToast({
-            title: 'Failed to update table',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-          return;
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
       }
-      setDb((prev) => ({
-        ...prev,
-        tables: prev.tables
-          .map((t) => (t.id === id ? { ...t, ...patch } : t))
-          .sort((a, b) => a.number - b.number),
-      }));
-      pushToast({ title: 'Table details updated', variant: 'success' });
+      try {
+        if (isBackendConfigured) {
+          await ownerApi.updateTable(id, patch);
+        } else if (useDirectSupabase) {
+          await directStaff.updateTable(id, patch);
+        }
+        setDb((prev) => ({
+          ...prev,
+          tables: prev.tables
+            .map((t) => (t.id === id ? { ...t, ...patch } : t))
+            .sort((a, b) => a.number - b.number),
+        }));
+        pushToast({ title: 'Table details updated', variant: 'success' });
+      } catch (err) {
+        pushToast({
+          title: 'Failed to update table',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+      }
     },
-    [pushToast],
+    [db.auth.currentUser, pushToast],
   );
 
   const deleteTable = useCallback(
     async (id: string) => {
-      if (isBackendConfigured) {
-        try {
-          await ownerApi.deleteTable(id);
-        } catch (err) {
-          pushToast({
-            title: 'Cannot delete table',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-          return;
-        }
-      } else if (useDirectSupabase && db.auth.currentUser) {
-        try {
-          await directStaff.deleteTable(id);
-        } catch (err) {
-          pushToast({
-            title: 'Cannot delete table',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-          return;
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
       }
-      setDb((prev) => ({
-        ...prev,
-        tables: prev.tables.filter((t) => t.id !== id),
-      }));
-      pushToast({ title: 'Table removed', variant: 'info' });
+      try {
+        if (isBackendConfigured) {
+          await ownerApi.deleteTable(id);
+        } else if (useDirectSupabase) {
+          await directStaff.deleteTable(id);
+        }
+        setDb((prev) => ({
+          ...prev,
+          tables: prev.tables.filter((t) => t.id !== id),
+        }));
+        pushToast({ title: 'Table removed', variant: 'info' });
+      } catch (err) {
+        pushToast({
+          title: 'Cannot delete table',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+      }
     },
-    [pushToast],
+    [db.auth.currentUser, pushToast],
   );
 
   const regenerateTableQr = useCallback(
@@ -1665,23 +1586,8 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
       }
 
-      let updatedTable: TableInfo | null = null;
-      const now = new Date().toISOString();
-      setDb((prev) => ({
-        ...prev,
-        tables: prev.tables.map((t) => {
-          if (t.id !== id) return t;
-          const nextToken = generateSecureTableToken(prev.settings.restaurantId, t.number);
-          updatedTable = { ...t, token: nextToken, qrGeneratedAt: now };
-          return updatedTable;
-        }),
-      }));
-      pushToast({
-        title: 'QR Code Regenerated',
-        description: 'Previous QR code is now invalid. Print or download the new QR.',
-        variant: 'warning',
-      });
-      return updatedTable;
+      pushToast({ title: 'Authentication required', variant: 'error' });
+      return null;
     },
     [db.auth.currentUser, db.tables, pushToast],
   );
@@ -1699,8 +1605,12 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           }),
         }));
         pushToast({ title: 'All Table QR Codes Regenerated', variant: 'warning' });
-      } catch {
-        return;
+      } catch (err) {
+        pushToast({
+          title: 'Regeneration failed',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
       }
       return;
     }
@@ -1733,20 +1643,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       return;
     }
 
-    const now = new Date().toISOString();
-    setDb((prev) => ({
-      ...prev,
-      tables: prev.tables.map((t) => ({
-        ...t,
-        token: generateSecureTableToken(prev.settings.restaurantId, t.number),
-        qrGeneratedAt: now,
-      })),
-    }));
-    pushToast({
-      title: 'All Table QR Codes Regenerated',
-      description: 'Every table now has a fresh unique QR token.',
-      variant: 'warning',
-    });
+    pushToast({ title: 'Authentication required', variant: 'error' });
   }, [db.auth.currentUser, db.tables, pushToast]);
 
   const toggleTableActive = useCallback(
@@ -1754,58 +1651,56 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const target = db.tables.find((t) => t.id === id);
       if (!target) return;
       const nextActive = !target.isActive;
-      if (isBackendConfigured) {
-        try {
-          await ownerApi.updateTable(id, { isActive: nextActive });
-        } catch {
-          return;
-        }
-      } else if (useDirectSupabase && db.auth.currentUser) {
-        try {
-          await directStaff.updateTable(id, { isActive: nextActive });
-        } catch {
-          return;
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
       }
-      setDb((prev) => ({
-        ...prev,
-        tables: prev.tables.map((t) => (t.id === id ? { ...t, isActive: nextActive } : t)),
-      }));
-      pushToast({ title: 'Table QR status updated', variant: 'info' });
+      try {
+        if (isBackendConfigured) {
+          await ownerApi.updateTable(id, { isActive: nextActive });
+        } else if (useDirectSupabase) {
+          await directStaff.updateTable(id, { isActive: nextActive });
+        }
+        setDb((prev) => ({
+          ...prev,
+          tables: prev.tables.map((t) => (t.id === id ? { ...t, isActive: nextActive } : t)),
+        }));
+        pushToast({ title: 'Table QR status updated', variant: 'info' });
+      } catch (err) {
+        pushToast({
+          title: 'Failed to update table QR status',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+      }
     },
-    [db.tables, pushToast],
+    [db.auth.currentUser, db.tables, pushToast],
   );
 
   const updateSettings = useCallback(
     async (patch: Partial<RestaurantSettings>) => {
-      if (isBackendConfigured) {
-        try {
-          await ownerApi.updateSettings(patch);
-        } catch (err) {
-          pushToast({
-            title: 'Failed to save settings',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-          return;
-        }
-      } else if (useDirectSupabase && db.auth.currentUser) {
-        try {
-          await directStaff.updateSettings(db.auth.currentUser, patch);
-        } catch (err) {
-          pushToast({
-            title: 'Failed to save settings',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-          return;
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
       }
-      setDb((prev) => ({
-        ...prev,
-        settings: { ...prev.settings, ...patch },
-      }));
-      pushToast({ title: 'Restaurant settings saved', variant: 'success' });
+      try {
+        if (isBackendConfigured) {
+          await ownerApi.updateSettings(patch);
+        } else if (useDirectSupabase && db.auth.currentUser) {
+          await directStaff.updateSettings(db.auth.currentUser, patch);
+        }
+        setDb((prev) => ({
+          ...prev,
+          settings: { ...prev.settings, ...patch },
+        }));
+        pushToast({ title: 'Restaurant settings saved', variant: 'success' });
+      } catch (err) {
+        pushToast({
+          title: 'Failed to save settings',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+      }
     },
     [db.auth.currentUser, pushToast],
   );
@@ -1822,7 +1717,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return null;
       }
     },
-    [db.orders],
+    [db.auth.currentUser, db.orders],
   );
 
   const createStaffMember = useCallback(
@@ -1861,90 +1756,83 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return false;
       }
 
-      const member: StaffMember = {
-        id: `st-${Date.now()}`,
-        userId: `usr-${Date.now()}`,
-        fullName: payload.fullName,
-        email: payload.email,
-        phone: '',
-        role: payload.role,
-        isActive: true,
-        createdAt: new Date().toISOString(),
-      };
-      setDb((prev) => ({ ...prev, staff: [...(prev.staff ?? []), member] }));
-      pushToast({ title: `Added ${payload.fullName} (${payload.role})`, variant: 'success' });
-      return true;
+      pushToast({ title: 'Authentication required', variant: 'error' });
+      return false;
     },
-    [pushToast],
+    [db.auth.currentUser, pushToast],
   );
 
   const updateStaffMember = useCallback(
     async (id: string, patch: { role?: 'manager' | 'owner'; isActive?: boolean }) => {
-      if (isBackendConfigured) {
-        try {
-          await ownerApi.updateStaff(id, patch);
-        } catch (err) {
-          pushToast({
-            title: 'Staff update failed',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-          return;
-        }
-      } else if (useDirectSupabase && db.auth.currentUser && supabaseClient) {
-        const dbPatch: Record<string, unknown> = {};
-        if (patch.role !== undefined) dbPatch.role = patch.role;
-        if (patch.isActive !== undefined) dbPatch.is_active = patch.isActive;
-        const { error } = await supabaseClient.from('restaurant_staff').update(dbPatch).eq('id', id);
-        if (error) {
-          pushToast({
-            title: 'Staff update failed',
-            description: error.message,
-            variant: 'error',
-          });
-          return;
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
       }
-      setDb((prev) => ({
-        ...prev,
-        staff: (prev.staff ?? []).map((s) => (s.id === id ? { ...s, ...patch } : s)),
-      }));
-      pushToast({ title: 'Staff permissions updated', variant: 'success' });
+      try {
+        if (isBackendConfigured) {
+          await ownerApi.updateStaff(id, patch);
+        } else if (useDirectSupabase && db.auth.currentUser && supabaseClient) {
+          const dbPatch: Record<string, unknown> = {};
+          if (patch.role !== undefined) dbPatch.role = patch.role;
+          if (patch.isActive !== undefined) dbPatch.is_active = patch.isActive;
+          const { error } = await supabaseClient
+            .from('restaurant_staff')
+            .update(dbPatch)
+            .eq('id', id)
+            .eq('restaurant_id', db.auth.currentUser.restaurantId);
+          if (error) {
+            throw new Error(error.message);
+          }
+        }
+        setDb((prev) => ({
+          ...prev,
+          staff: (prev.staff ?? []).map((s) => (s.id === id ? { ...s, ...patch } : s)),
+        }));
+        pushToast({ title: 'Staff permissions updated', variant: 'success' });
+      } catch (err) {
+        pushToast({
+          title: 'Staff update failed',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+      }
     },
-    [pushToast],
+    [db.auth.currentUser, pushToast],
   );
 
   const deleteStaffMember = useCallback(
     async (id: string) => {
-      if (isBackendConfigured) {
-        try {
-          await ownerApi.deleteStaff(id);
-        } catch (err) {
-          pushToast({
-            title: 'Delete failed',
-            description: err instanceof Error ? err.message : undefined,
-            variant: 'error',
-          });
-          return;
-        }
-      } else if (useDirectSupabase && db.auth.currentUser && supabaseClient) {
-        const { error } = await supabaseClient.from('restaurant_staff').delete().eq('id', id);
-        if (error) {
-          pushToast({
-            title: 'Delete failed',
-            description: error.message,
-            variant: 'error',
-          });
-          return;
-        }
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return;
       }
-      setDb((prev) => ({
-        ...prev,
-        staff: (prev.staff ?? []).filter((s) => s.id !== id),
-      }));
-      pushToast({ title: 'Staff member removed', variant: 'info' });
+      try {
+        if (isBackendConfigured) {
+          await ownerApi.deleteStaff(id);
+        } else if (useDirectSupabase && db.auth.currentUser && supabaseClient) {
+          const { error } = await supabaseClient
+            .from('restaurant_staff')
+            .delete()
+            .eq('id', id)
+            .eq('restaurant_id', db.auth.currentUser.restaurantId);
+          if (error) {
+            throw new Error(error.message);
+          }
+        }
+        setDb((prev) => ({
+          ...prev,
+          staff: (prev.staff ?? []).filter((s) => s.id !== id),
+        }));
+        pushToast({ title: 'Staff member removed', variant: 'info' });
+      } catch (err) {
+        pushToast({
+          title: 'Delete failed',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+      }
     },
-    [pushToast],
+    [db.auth.currentUser, pushToast],
   );
 
   const loginOwner = useCallback(
@@ -1952,6 +1840,12 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (isBackendConfigured) {
         try {
           const resp = await authApi.login({ email: id, password, portal: 'owner' });
+          if (resp.user.role !== 'owner') {
+            return {
+              ok: false,
+              error: 'Manager accounts cannot access the Owner Console. Use Kitchen / Manager Login.',
+            };
+          }
           saveStoredSession({
             accessToken: resp.session.accessToken,
             refreshToken: resp.session.refreshToken,
@@ -1962,11 +1856,11 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             ...prev,
             auth: {
               ownerAuthenticated: true,
-              kitchenAuthenticated: true,
+              kitchenAuthenticated: false,
               currentUser: resp.user,
             },
           }));
-          await refreshOwnerWorkspace();
+          await refreshOwnerWorkspace(resp.user);
           pushToast({
             title: `Welcome back, ${resp.user.fullName}`,
             description: `Signed in to ${resp.user.restaurantName} HQ`,
@@ -1981,13 +1875,6 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
       }
 
-      const normalizedId = id.trim().toLowerCase();
-      const matchesDesignatedOwner =
-        (normalizedId === 'owner@cafedelight.in' ||
-          normalizedId === 'cd-owner' ||
-          normalizedId === 'owner') &&
-        password === 'CafeOwner@2026';
-
       if (useDirectSupabase) {
         try {
           const user = await directAuth.login(id, password, 'owner');
@@ -1997,29 +1884,18 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             ...ws,
             auth: {
               ownerAuthenticated: true,
-              kitchenAuthenticated: true,
+              kitchenAuthenticated: false,
               currentUser: user,
             },
           }));
           pushToast({
             title: `Welcome back, ${user.fullName}`,
-            description: `Signed in to ${user.restaurantName} HQ (Supabase live)`,
+            description: `Signed in to ${user.restaurantName} HQ`,
             variant: 'success',
           });
           return { ok: true };
         } catch (err) {
-          if (matchesDesignatedOwner) {
-            setDb((prev) => ({
-              ...prev,
-              auth: { ...prev.auth, ownerAuthenticated: true, kitchenAuthenticated: true, currentUser: null },
-            }));
-            pushToast({
-              title: 'Owner Console Active',
-              description: 'Run ALL_IN_ONE_SETUP.sql + create Auth user in Supabase to enable cloud sync.',
-              variant: 'warning',
-            });
-            return { ok: true };
-          }
+          await directAuth.logout().catch(() => {});
           return {
             ok: false,
             error: err instanceof Error ? err.message : 'Invalid owner credentials.',
@@ -2027,19 +1903,10 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
       }
 
-      if (matchesDesignatedOwner) {
-        setDb((prev) => ({
-          ...prev,
-          auth: { ...prev.auth, ownerAuthenticated: true },
-        }));
-        pushToast({
-          title: 'Welcome back, Owner',
-          description: 'Signed in to Cafe Delight HQ',
-          variant: 'success',
-        });
-        return { ok: true };
-      }
-      return { ok: false, error: 'Invalid owner credentials.' };
+      return {
+        ok: false,
+        error: 'Authentication backend is not configured.',
+      };
     },
     [pushToast, refreshOwnerWorkspace],
   );
@@ -2062,6 +1929,12 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (isBackendConfigured) {
         try {
           const resp = await authApi.login({ email: id, password, portal: 'manager' });
+          if (resp.user.role !== 'manager') {
+            return {
+              ok: false,
+              error: 'Owner accounts cannot sign in to the Kitchen Manager portal. Use Owner Console Login.',
+            };
+          }
           saveStoredSession({
             accessToken: resp.session.accessToken,
             refreshToken: resp.session.refreshToken,
@@ -2071,12 +1944,12 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           setDb((prev) => ({
             ...prev,
             auth: {
-              ownerAuthenticated: resp.user.role === 'owner',
+              ownerAuthenticated: false,
               kitchenAuthenticated: true,
               currentUser: resp.user,
             },
           }));
-          await refreshManagerWorkspace();
+          await refreshManagerWorkspace(resp.user);
           pushToast({
             title: 'Kitchen Manager Connected',
             description: `${resp.user.restaurantName} live feed active`,
@@ -2091,14 +1964,6 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
       }
 
-      const normalizedId = id.trim().toLowerCase();
-      const matchesDesignatedKitchen =
-        (normalizedId === 'kitchen@cafedelight.in' ||
-          normalizedId === 'cd-kitchen' ||
-          normalizedId === 'kitchen' ||
-          normalizedId === 'manager@cafedelight.in') &&
-        password === 'CafeKitchen@2026';
-
       if (useDirectSupabase) {
         try {
           const user = await directAuth.login(id, password, 'manager');
@@ -2107,7 +1972,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             ...prev,
             ...ws,
             auth: {
-              ownerAuthenticated: user.role === 'owner',
+              ownerAuthenticated: false,
               kitchenAuthenticated: true,
               currentUser: user,
             },
@@ -2119,18 +1984,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           });
           return { ok: true };
         } catch (err) {
-          if (matchesDesignatedKitchen) {
-            setDb((prev) => ({
-              ...prev,
-              auth: { ...prev.auth, kitchenAuthenticated: true, currentUser: null },
-            }));
-            pushToast({
-              title: 'Kitchen Station Active',
-              description: 'Run ALL_IN_ONE_SETUP.sql + create Auth user in Supabase to enable cloud sync.',
-              variant: 'warning',
-            });
-            return { ok: true };
-          }
+          await directAuth.logout().catch(() => {});
           return {
             ok: false,
             error: err instanceof Error ? err.message : 'Invalid kitchen credentials.',
@@ -2138,19 +1992,10 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
       }
 
-      if (matchesDesignatedKitchen) {
-        setDb((prev) => ({
-          ...prev,
-          auth: { ...prev.auth, kitchenAuthenticated: true },
-        }));
-        pushToast({
-          title: 'Kitchen Display Active',
-          description: 'KDS Station #1 connected',
-          variant: 'success',
-        });
-        return { ok: true };
-      }
-      return { ok: false, error: 'Invalid kitchen credentials.' };
+      return {
+        ok: false,
+        error: 'Authentication backend is not configured.',
+      };
     },
     [pushToast, refreshManagerWorkspace],
   );
@@ -2168,27 +2013,11 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }));
   }, []);
 
-  const resetDemoData = useCallback(() => {
-    if (isLiveCloud) {
-      if (db.auth.ownerAuthenticated) void refreshOwnerWorkspace();
-      else if (db.auth.kitchenAuthenticated) void refreshManagerWorkspace();
-      return;
-    }
-    const fresh = tadkaRepository.reset(createSeedDatabase);
-    setDb(fresh);
-    setCartsByTable({});
-    window.localStorage.removeItem(CART_STORAGE_KEY);
-    pushToast({
-      title: 'Demo Environment Reset',
-      description: 'Restored fresh Cafe Delight menu, tables, and sample orders.',
-      variant: 'info',
-    });
-  }, [db.auth.kitchenAuthenticated, db.auth.ownerAuthenticated, pushToast, refreshManagerWorkspace, refreshOwnerWorkspace]);
-
   const value = useMemo<TadkaStoreContextValue>(
     () => ({
       db,
       isLiveBackend: isLiveCloud,
+      isAuthHydrating,
       isStaffHydrating,
       cartsByTable,
       toasts,
@@ -2207,7 +2036,6 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       updateOrderEstimatedMinutes,
       toggleOrderPriority,
       markOrderPaymentStatus,
-      simulateIncomingOrder,
       requestWaiter,
       acknowledgeWaiterCall,
       resolveWaiterCall,
@@ -2235,10 +2063,10 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       logoutKitchen,
       refreshManagerWorkspace,
       refreshOwnerWorkspace,
-      resetDemoData,
     }),
     [
       db,
+      isAuthHydrating,
       isStaffHydrating,
       cartsByTable,
       toasts,
@@ -2257,7 +2085,6 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       updateOrderEstimatedMinutes,
       toggleOrderPriority,
       markOrderPaymentStatus,
-      simulateIncomingOrder,
       requestWaiter,
       acknowledgeWaiterCall,
       resolveWaiterCall,
@@ -2285,7 +2112,6 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       logoutKitchen,
       refreshManagerWorkspace,
       refreshOwnerWorkspace,
-      resetDemoData,
     ],
   );
 

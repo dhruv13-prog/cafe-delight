@@ -332,6 +332,7 @@ SET search_path = public
 AS $$
 DECLARE
   v_order public.orders;
+  v_prev_status TEXT;
   v_allowed BOOLEAN := FALSE;
 BEGIN
   SELECT *
@@ -349,20 +350,22 @@ BEGIN
     RETURN v_order;
   END IF;
 
+  v_prev_status := v_order.status;
+
   -- Enforce valid kitchen workflow transitions while allowing managers/owners to cancel active orders
   v_allowed := CASE
-    WHEN p_to_status = 'cancelled' AND v_order.status IN ('new', 'accepted', 'preparing', 'ready') THEN TRUE
-    WHEN v_order.status = 'new' AND p_to_status = 'accepted' THEN TRUE
-    WHEN v_order.status = 'accepted' AND p_to_status IN ('preparing', 'new') THEN TRUE
-    WHEN v_order.status = 'preparing' AND p_to_status IN ('ready', 'accepted') THEN TRUE
-    WHEN v_order.status = 'ready' AND p_to_status IN ('served', 'preparing') THEN TRUE
-    WHEN v_order.status = 'served' AND p_to_status IN ('completed', 'ready') THEN TRUE
+    WHEN p_to_status = 'cancelled' AND v_prev_status IN ('new', 'accepted', 'preparing', 'ready') THEN TRUE
+    WHEN v_prev_status = 'new' AND p_to_status = 'accepted' THEN TRUE
+    WHEN v_prev_status = 'accepted' AND p_to_status IN ('preparing', 'new') THEN TRUE
+    WHEN v_prev_status = 'preparing' AND p_to_status IN ('ready', 'accepted') THEN TRUE
+    WHEN v_prev_status = 'ready' AND p_to_status IN ('served', 'preparing') THEN TRUE
+    WHEN v_prev_status = 'served' AND p_to_status IN ('completed', 'ready') THEN TRUE
     WHEN p_actor_role = 'owner' AND p_to_status IN ('new', 'accepted', 'preparing', 'ready', 'served', 'completed', 'cancelled') THEN TRUE
     ELSE FALSE
   END;
 
   IF NOT v_allowed THEN
-    RAISE EXCEPTION 'INVALID_TRANSITION: Cannot move order from % to %.', v_order.status, p_to_status;
+    RAISE EXCEPTION 'INVALID_TRANSITION: Cannot move order from % to %.', v_prev_status, p_to_status;
   END IF;
 
   UPDATE public.orders
@@ -386,7 +389,7 @@ BEGIN
   VALUES (
     p_restaurant_id,
     v_order.id,
-    v_order.status,
+    v_prev_status,
     p_to_status,
     p_actor_id,
     NULLIF(trim(COALESCE(p_note, '')), '')

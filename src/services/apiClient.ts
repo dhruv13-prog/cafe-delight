@@ -62,6 +62,49 @@ export class ApiRequestError extends Error {
   }
 }
 
+let refreshInFlight: Promise<StoredStaffSession | null> | null = null;
+let authExpiredListener: (() => void) | null = null;
+
+export function setAuthExpiredListener(listener: (() => void) | null): void {
+  authExpiredListener = listener;
+}
+
+async function refreshStoredSession(session: StoredStaffSession): Promise<StoredStaffSession | null> {
+  if (!refreshInFlight) {
+    refreshInFlight = (async () => {
+      try {
+        const refreshRes = await fetch(`${API_BASE}/api/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refreshToken: session.refreshToken }),
+        });
+        if (!refreshRes.ok) {
+          saveStoredSession(null);
+          return null;
+        }
+        const refreshed = (await refreshRes.json()) as {
+          accessToken: string;
+          refreshToken: string;
+          expiresAt?: number;
+        };
+        const updatedSession: StoredStaffSession = {
+          ...session,
+          accessToken: refreshed.accessToken,
+          refreshToken: refreshed.refreshToken,
+          expiresAt: refreshed.expiresAt,
+        };
+        saveStoredSession(updatedSession);
+        return updatedSession;
+      } catch {
+        return null;
+      } finally {
+        refreshInFlight = null;
+      }
+    })();
+  }
+  return refreshInFlight;
+}
+
 async function rawFetch<T>(
   path: string,
   options: RequestInit = {},
@@ -86,34 +129,21 @@ async function rawFetch<T>(
     headers,
   });
 
-  // Auto-refresh expired JWT once
+  // Auto-refresh expired JWT once (deduplicated across concurrent requests)
   if (res.status === 401 && authRequired && session?.refreshToken) {
-    const refreshRes = await fetch(`${API_BASE}/api/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: session.refreshToken }),
-    });
-    if (refreshRes.ok) {
-      const refreshed = (await refreshRes.json()) as {
-        accessToken: string;
-        refreshToken: string;
-        expiresAt?: number;
-      };
-      const updatedSession: StoredStaffSession = {
-        ...session,
-        accessToken: refreshed.accessToken,
-        refreshToken: refreshed.refreshToken,
-        expiresAt: refreshed.expiresAt,
-      };
-      saveStoredSession(updatedSession);
-      headers.set('Authorization', `Bearer ${refreshed.accessToken}`);
+    const updatedSession = await refreshStoredSession(session);
+    if (updatedSession) {
+      headers.set('Authorization', `Bearer ${updatedSession.accessToken}`);
       res = await fetch(`${API_BASE}${path}`, {
         ...options,
         headers,
       });
-    } else {
-      saveStoredSession(null);
     }
+  }
+
+  if (res.status === 401 && authRequired) {
+    saveStoredSession(null);
+    authExpiredListener?.();
   }
 
   const contentType = res.headers.get('content-type') || '';

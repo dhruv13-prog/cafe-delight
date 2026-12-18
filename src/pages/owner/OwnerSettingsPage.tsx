@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Save } from 'lucide-react';
 import { useTadkaStore } from '../../context/TadkaStoreContext';
 import { CafeDelightLogo } from '../../components/brand/CafeDelightLogo';
@@ -6,6 +6,10 @@ import { CafeDelightLogo } from '../../components/brand/CafeDelightLogo';
 export const OwnerSettingsPage: React.FC = () => {
   const { db, updateSettings } = useTadkaStore();
   const [form, setForm] = useState(db.settings);
+
+  useEffect(() => {
+    setForm(db.settings);
+  }, [db.settings]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

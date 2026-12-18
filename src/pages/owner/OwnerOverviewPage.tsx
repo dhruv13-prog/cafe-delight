@@ -19,7 +19,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useTadkaStore } from '../../context/TadkaStoreContext';
-import { DAILY_REVENUE_SERIES } from '../../services/seedData';
+import { directStaff } from '../../services/supabaseDirect';
 import type { OwnerAnalyticsResponse } from '../../types/domain';
 import { formatClockTime, formatCurrency } from '../../utils/formatters';
 
@@ -32,33 +32,26 @@ export const OwnerOverviewPage: React.FC = () => {
     void fetchOwnerAnalytics('daily').then((res) => {
       if (res) setLiveAnalytics(res);
     });
-  }, [isLiveBackend, fetchOwnerAnalytics, db.orders.length]);
+  }, [isLiveBackend, fetchOwnerAnalytics, db.orders]);
 
-  const liveOrdersRevenue = useMemo(
-    () => db.orders.filter((o) => o.status !== 'cancelled').reduce((sum, o) => sum + o.total, 0),
+  const fallbackAnalytics = useMemo(
+    () => directStaff.computeAnalyticsFromOrders(db.orders, 'daily'),
     [db.orders],
   );
-  const totalRevenue = isLiveBackend
-    ? (liveAnalytics?.summary.totalRevenue ?? liveOrdersRevenue)
-    : 42850 + liveOrdersRevenue;
-  const totalOrders = isLiveBackend
-    ? (liveAnalytics?.summary.totalOrders ?? db.orders.length)
-    : 138 + db.orders.length;
-  const activeOrdersCount = db.orders.filter(
-    (o) => !['completed', 'cancelled'].includes(o.status),
-  ).length;
+  const analytics = liveAnalytics ?? fallbackAnalytics;
+
+  const totalRevenue = analytics.summary.totalRevenue;
+  const totalOrders = analytics.summary.totalOrders;
+  const activeOrdersCount = analytics.summary.activeOrders;
   const occupiedTables = db.tables.filter((t) => t.status === 'occupied').length;
 
   const chartSeries = useMemo(() => {
-    if (isLiveBackend && liveAnalytics) {
-      return liveAnalytics.series.map((s) => ({
-        day: s.label,
-        revenue: s.revenue,
-        orders: s.orders,
-      }));
-    }
-    return DAILY_REVENUE_SERIES;
-  }, [isLiveBackend, liveAnalytics]);
+    return analytics.series.map((s) => ({
+      day: s.label,
+      revenue: s.revenue,
+      orders: s.orders,
+    }));
+  }, [analytics.series]);
 
   const popularMenuItems = useMemo(() => {
     const counts = new Map<string, number>();
@@ -70,23 +63,20 @@ export const OwnerOverviewPage: React.FC = () => {
         }),
       );
     return [...db.menuItems]
+      .filter((item) => (counts.get(item.id) ?? 0) > 0)
       .sort((a, b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0))
       .slice(0, 5)
-      .map((item, idx) => ({
+      .map((item) => ({
         ...item,
-        soldCount: isLiveBackend
-          ? (counts.get(item.id) ?? 0)
-          : (counts.get(item.id) ?? 0) + (24 - idx * 3),
+        soldCount: counts.get(item.id) ?? 0,
       }));
-  }, [db.menuItems, db.orders, isLiveBackend]);
+  }, [db.menuItems, db.orders]);
 
   const kpis = [
     {
-      label: isLiveBackend ? 'Total Revenue' : 'Total Revenue (Today)',
+      label: 'Total Revenue',
       value: formatCurrency(totalRevenue, db.settings.currencySymbol),
-      trend: isLiveBackend
-        ? `${liveAnalytics?.summary.completedOrders ?? 0} completed • ${liveAnalytics?.summary.cancelledOrders ?? 0} cancelled`
-        : '+18.4% vs yesterday',
+      trend: `${analytics.summary.completedOrders} completed • ${analytics.summary.cancelledOrders} cancelled`,
       icon: IndianRupee,
       accent: 'bg-forest-900 text-amber-300',
     },
@@ -98,11 +88,9 @@ export const OwnerOverviewPage: React.FC = () => {
       accent: 'bg-amber-500/15 text-amber-700',
     },
     {
-      label: isLiveBackend ? 'Avg Order Value' : 'Total Customers',
-      value: isLiveBackend
-        ? formatCurrency(liveAnalytics?.summary.avgOrderValue ?? 0, db.settings.currencySymbol)
-        : String(db.customers.length + 114),
-      trend: isLiveBackend ? 'Computed from verified orders' : '68% repeat cafe guests',
+      label: 'Avg Order Value',
+      value: formatCurrency(analytics.summary.avgOrderValue, db.settings.currencySymbol),
+      trend: totalOrders > 0 ? 'Calculated from persisted orders' : 'No orders recorded yet',
       icon: Users,
       accent: 'bg-emerald-500/15 text-emerald-800',
     },
@@ -173,7 +161,7 @@ export const OwnerOverviewPage: React.FC = () => {
               <p className="text-xs text-stone-500">Today&apos;s dine-in &amp; takeaway revenue flow</p>
             </div>
             <span className="rounded-full bg-forest-900/10 px-3 py-1 text-xs font-bold text-forest-900">
-              {isLiveBackend ? 'PostgreSQL Live' : 'Live Day'}
+              {isLiveBackend ? 'Database Live' : 'Offline'}
             </span>
           </div>
           <div className="h-64 w-full">
@@ -253,40 +241,48 @@ export const OwnerOverviewPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
-                {db.orders.slice(0, 6).map((order) => (
-                  <tr key={order.id} className="hover:bg-stone-50/70">
-                    <td className="py-3">
-                      <span className="font-mono text-xs font-bold text-charcoal-950">
-                        {order.orderNumber}
-                      </span>
-                      <span className="block text-[11px] text-stone-400">
-                        {formatClockTime(order.createdAt)}
-                      </span>
-                    </td>
-                    <td className="py-3 text-xs font-semibold text-stone-700">
-                      Table {order.tableNumber}
-                    </td>
-                    <td className="py-3">
-                      <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-bold capitalize text-charcoal-800">
-                        {order.status}
-                      </span>
-                    </td>
-                    <td className="py-3">
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                          order.paymentStatus === 'Paid'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-amber-100 text-amber-900'
-                        }`}
-                      >
-                        {order.paymentMethod} • {order.paymentStatus}
-                      </span>
-                    </td>
-                    <td className="py-3 text-right font-mono text-xs font-bold text-charcoal-950">
-                      {formatCurrency(order.total, db.settings.currencySymbol)}
+                {db.orders.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-10 text-center text-xs text-stone-500">
+                      No orders placed yet. Customer QR orders will appear here in real time.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  db.orders.slice(0, 6).map((order) => (
+                    <tr key={order.id} className="hover:bg-stone-50/70">
+                      <td className="py-3">
+                        <span className="font-mono text-xs font-bold text-charcoal-950">
+                          {order.orderNumber}
+                        </span>
+                        <span className="block text-[11px] text-stone-400">
+                          {formatClockTime(order.createdAt)}
+                        </span>
+                      </td>
+                      <td className="py-3 text-xs font-semibold text-stone-700">
+                        Table {order.tableNumber}
+                      </td>
+                      <td className="py-3">
+                        <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-bold capitalize text-charcoal-800">
+                          {order.status}
+                        </span>
+                      </td>
+                      <td className="py-3">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                            order.paymentStatus === 'Paid'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-amber-100 text-amber-900'
+                          }`}
+                        >
+                          {order.paymentMethod} • {order.paymentStatus}
+                        </span>
+                      </td>
+                      <td className="py-3 text-right font-mono text-xs font-bold text-charcoal-950">
+                        {formatCurrency(order.total, db.settings.currencySymbol)}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -300,27 +296,33 @@ export const OwnerOverviewPage: React.FC = () => {
             </Link>
           </div>
           <div className="space-y-3">
-            {popularMenuItems.map((item) => (
-              <div
-                key={item.id}
-                className="flex items-center gap-3 rounded-xl border border-stone-100 p-2.5 hover:bg-stone-50"
-              >
-                <img
-                  src={item.image}
-                  alt={item.name}
-                  className="h-12 w-12 rounded-lg object-cover shrink-0"
-                />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold text-charcoal-950">{item.name}</p>
-                  <p className="text-xs text-stone-500">
-                    {item.category} • {item.soldCount} ordered
-                  </p>
-                </div>
-                <span className="font-mono text-xs font-bold text-forest-900">
-                  {formatCurrency(item.price, db.settings.currencySymbol)}
-                </span>
+            {popularMenuItems.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-stone-200 py-10 text-center text-xs text-stone-500">
+                No item sales recorded yet.
               </div>
-            ))}
+            ) : (
+              popularMenuItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center gap-3 rounded-xl border border-stone-100 p-2.5 hover:bg-stone-50"
+                >
+                  <img
+                    src={item.image}
+                    alt={item.name}
+                    className="h-12 w-12 rounded-lg object-cover shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold text-charcoal-950">{item.name}</p>
+                    <p className="text-xs text-stone-500">
+                      {item.category} • {item.soldCount} ordered
+                    </p>
+                  </div>
+                  <span className="font-mono text-xs font-bold text-forest-900">
+                    {formatCurrency(item.price, db.settings.currencySymbol)}
+                  </span>
+                </div>
+              ))
+            )}
           </div>
         </div>
       </div>

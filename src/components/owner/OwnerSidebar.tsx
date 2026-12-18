@@ -84,8 +84,8 @@ export const OwnerSidebar: React.FC<OwnerSidebarProps> = ({ open, onClose }) => 
       <div className="border-t border-stone-100 p-4 space-y-2">
         <button
           type="button"
-          onClick={() => {
-            logoutOwner();
+          onClick={async () => {
+            await logoutOwner();
             navigate('/');
           }}
           className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-bold text-rose-700 hover:bg-rose-50 transition"

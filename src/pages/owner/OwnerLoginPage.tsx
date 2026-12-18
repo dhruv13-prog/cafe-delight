@@ -5,7 +5,7 @@ import { useTadkaStore } from '../../context/TadkaStoreContext';
 import { TadkaLogo } from '../../components/brand/TadkaLogo';
 
 export const OwnerLoginPage: React.FC = () => {
-  const { db, isLiveBackend, loginOwner } = useTadkaStore();
+  const { db, isLiveBackend, isAuthHydrating, loginOwner } = useTadkaStore();
   const navigate = useNavigate();
   const location = useLocation();
   const redirectTo =
@@ -17,10 +17,10 @@ export const OwnerLoginPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (db.auth.ownerAuthenticated) {
+    if (!isAuthHydrating && db.auth.ownerAuthenticated) {
       navigate(redirectTo, { replace: true });
     }
-  }, [db.auth.ownerAuthenticated, navigate, redirectTo]);
+  }, [isAuthHydrating, db.auth.ownerAuthenticated, navigate, redirectTo]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,7 +45,7 @@ export const OwnerLoginPage: React.FC = () => {
           to="/"
           className="inline-flex items-center gap-2 rounded-full border border-stone-200 bg-white px-4 py-2 text-xs font-semibold text-charcoal-800 hover:border-forest-800"
         >
-          <ArrowLeft className="h-3.5 w-3.5" /> Back to Demo Hub
+          <ArrowLeft className="h-3.5 w-3.5" /> Back to Home
         </Link>
         <TadkaLogo variant="dark" size="sm" />
       </div>

@@ -71,7 +71,7 @@ export const CustomerOrdersPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isLiveBackend, tableToken, queryR, queryT]);
+  }, [isLiveBackend, tableToken, queryR, queryT, resolveAndLoadCustomerQr]);
 
   // Realtime live order status updates for this table QR session
   const qrSessionId = qrState.status === 'valid' ? qrState.table.qrSessionId : undefined;
@@ -108,7 +108,28 @@ export const CustomerOrdersPage: React.FC = () => {
     );
   }
 
-  if (qrState.status === 'invalid' || qrState.status === 'error') {
+  if (qrState.status === 'error') {
+    return (
+      <div className="min-h-screen bg-cream-50 flex flex-col items-center justify-center p-6 text-center">
+        <div className="w-full max-w-md rounded-3xl border border-stone-200 bg-white p-8 shadow-xl">
+          <h1 className="font-display text-2xl font-bold text-espresso-950">Unable to Load Orders</h1>
+          <p className="mt-2 text-sm text-stone-500">{qrState.message}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setQrState({ status: 'loading' });
+              void resolveAndLoadCustomerQr(tableToken, queryR, queryT).then(setQrState);
+            }}
+            className="mt-6 rounded-xl bg-forest-900 px-5 py-2.5 text-xs font-bold text-cream-50 hover:bg-forest-800 transition"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (qrState.status === 'invalid') {
     return <TableQrValidationView reason="invalid" restaurantName={db.settings.name} />;
   }
 

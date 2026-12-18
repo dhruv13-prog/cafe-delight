@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Check,
@@ -43,6 +43,10 @@ export const OwnerTablesPage: React.FC = () => {
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [baseUrlInput, setBaseUrlInput] = useState(db.settings.qrBaseUrl ?? '');
   const [baseUrlSaved, setBaseUrlSaved] = useState(false);
+
+  useEffect(() => {
+    setBaseUrlInput(db.settings.qrBaseUrl ?? '');
+  }, [db.settings.qrBaseUrl]);
 
   const qrTable = db.tables.find((t) => t.id === qrTableId) ?? null;
 
@@ -142,6 +146,11 @@ export const OwnerTablesPage: React.FC = () => {
       </form>
 
       {/* Tables Grid */}
+      {db.tables.length === 0 ? (
+        <div className="no-print rounded-3xl border border-dashed border-stone-300 bg-white p-12 text-center text-sm text-stone-500">
+          No tables configured yet. Click &ldquo;Add Table&rdquo; to create your first table and QR code.
+        </div>
+      ) : (
       <div className="no-print grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
         {db.tables.map((table) => {
           const menuUrl = buildTableQrUrl(
@@ -283,6 +292,7 @@ export const OwnerTablesPage: React.FC = () => {
           );
         })}
       </div>
+      )}
 
       <TableFormModal
         open={formOpen}

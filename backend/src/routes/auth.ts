@@ -8,13 +8,25 @@ import { LoginSchema } from '../validators/schemas.js';
 
 export const authRouter = Router();
 
+function normalizeLoginEmail(idOrEmail: string): string {
+  const raw = idOrEmail.trim().toLowerCase();
+  if (raw === 'owner' || raw === 'cd-owner') return 'owner@cafedelight.in';
+  if (raw === 'kitchen' || raw === 'cd-kitchen') return 'kitchen@cafedelight.in';
+  return raw;
+}
+
 authRouter.post('/login', authLimiter, async (req, res, next) => {
   try {
     const body = LoginSchema.parse(req.body);
+    const email = normalizeLoginEmail(body.email);
+    if (!z.string().email().safeParse(email).success) {
+      throw new HttpError(400, 'Please enter a valid login ID or email address.');
+    }
+
     const authClient = createAuthClient();
 
     const { data, error } = await authClient.auth.signInWithPassword({
-      email: body.email.trim().toLowerCase(),
+      email,
       password: body.password,
     });
 
@@ -62,21 +74,32 @@ authRouter.post('/login', authLimiter, async (req, res, next) => {
       );
     }
 
+    if (body.portal === 'manager' && membership.role !== 'manager') {
+      throw new HttpError(
+        403,
+        'Owner accounts cannot sign in to the Kitchen Manager portal. Please use the Owner Console login.',
+      );
+    }
+
     const { data: profile } = await supabaseAdmin
       .from('profiles')
       .select('full_name, email')
       .eq('id', data.user.id)
       .maybeSingle();
 
-    await supabaseAdmin.from('audit_logs').insert({
-      restaurant_id: membership.restaurant_id,
-      actor_user_id: data.user.id,
-      actor_role: membership.role,
-      action: 'auth.login',
-      entity_type: 'staff',
-      entity_id: data.user.id,
-      metadata: { portal: body.portal ?? membership.role },
-    });
+    try {
+      await supabaseAdmin.from('audit_logs').insert({
+        restaurant_id: membership.restaurant_id,
+        actor_user_id: data.user.id,
+        actor_role: membership.role,
+        action: 'auth.login',
+        entity_type: 'staff',
+        entity_id: data.user.id,
+        metadata: { portal: body.portal ?? membership.role },
+      });
+    } catch {
+      // Non-fatal if audit logging fails
+    }
 
     res.json({
       session: {
@@ -117,9 +140,9 @@ authRouter.post('/refresh', async (req, res, next) => {
   }
 });
 
-authRouter.post('/logout', requireStaffAuth, async (req, res, next) => {
-  try {
-    if (req.staff) {
+authRouter.post('/logout', requireStaffAuth, async (req, res) => {
+  if (req.staff) {
+    try {
       await supabaseAdmin.from('audit_logs').insert({
         restaurant_id: req.staff.restaurantId,
         actor_user_id: req.staff.userId,
@@ -128,11 +151,11 @@ authRouter.post('/logout', requireStaffAuth, async (req, res, next) => {
         entity_type: 'staff',
         entity_id: req.staff.userId,
       });
+    } catch {
+      // Non-fatal if audit logging fails
     }
-    res.json({ ok: true });
-  } catch (err) {
-    next(err);
   }
+  res.json({ ok: true });
 });
 
 authRouter.get('/me', requireStaffAuth, (req, res) => {

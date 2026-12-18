@@ -24,7 +24,11 @@ function requireClient() {
   return supabaseClient;
 }
 
-function broadcastRealtime(topic: string, event: string, payload: Record<string, unknown> = {}) {
+export function broadcastRealtime(
+  topic: string,
+  event: string,
+  payload: Record<string, unknown> = {},
+) {
   if (!supabaseClient) return;
   const ch = supabaseClient.channel(topic);
   ch.subscribe((status) => {
@@ -108,16 +112,17 @@ const ORDER_SELECT = `
   order_status_history ( id, from_status, to_status, note, created_at )
 `;
 
+function normalizeLoginEmail(idOrEmail: string): string {
+  const raw = idOrEmail.trim().toLowerCase();
+  if (raw === 'owner' || raw === 'cd-owner') return 'owner@cafedelight.in';
+  if (raw === 'kitchen' || raw === 'cd-kitchen') return 'kitchen@cafedelight.in';
+  return raw;
+}
+
 export const directAuth = {
   async login(idOrEmail: string, password: string, portal: 'owner' | 'manager'): Promise<AuthUser> {
     const sb = requireClient();
-    const raw = idOrEmail.trim().toLowerCase();
-    const normalizedEmail =
-      raw === 'owner' || raw === 'cd-owner'
-        ? 'owner@cafedelight.in'
-        : raw === 'kitchen' || raw === 'cd-kitchen'
-          ? 'kitchen@cafedelight.in'
-          : raw;
+    const normalizedEmail = normalizeLoginEmail(idOrEmail);
     const { data, error } = await sb.auth.signInWithPassword({
       email: normalizedEmail,
       password,
@@ -126,10 +131,21 @@ export const directAuth = {
       throw new Error(error?.message || 'Invalid email or password.');
     }
 
-    const user = await directAuth.resolveStaffProfile(data.user.id, data.user.email ?? '');
+    let user: AuthUser;
+    try {
+      user = await directAuth.resolveStaffProfile(data.user.id, data.user.email ?? '');
+    } catch (err) {
+      await sb.auth.signOut().catch(() => {});
+      throw err;
+    }
+
     if (portal === 'owner' && user.role !== 'owner') {
-      await sb.auth.signOut();
+      await sb.auth.signOut().catch(() => {});
       throw new Error('Manager accounts cannot access Owner Console. Use Kitchen / Manager Login.');
+    }
+    if (portal === 'manager' && user.role !== 'manager') {
+      await sb.auth.signOut().catch(() => {});
+      throw new Error('Owner accounts cannot access the Kitchen Manager portal. Use Owner Console Login.');
     }
     return user;
   },
@@ -143,7 +159,16 @@ export const directAuth = {
       .eq('is_active', true)
       .limit(1);
 
-    if (error || !memberships || memberships.length === 0) {
+    if (error) {
+      if (error.code === 'PGRST205' || error.message.includes('schema cache')) {
+        throw new Error(
+          'Supabase database tables are not initialized (missing restaurant_staff). Run supabase/ALL_IN_ONE_SETUP.sql in your Supabase SQL Editor.',
+        );
+      }
+      throw new Error(error.message || 'Unable to verify restaurant staff assignment.');
+    }
+
+    if (!memberships || memberships.length === 0) {
       throw new Error('No active restaurant assignment found for this staff account.');
     }
 
@@ -152,6 +177,10 @@ export const directAuth = {
       restaurant_id: string;
       restaurants: { id: string; slug: string; name: string; is_active: boolean };
     };
+
+    if (!m.restaurants.is_active) {
+      throw new Error('Assigned restaurant is currently inactive.');
+    }
 
     const { data: profile } = await sb
       .from('profiles')
@@ -172,8 +201,14 @@ export const directAuth = {
 
   async getCurrentSessionUser(): Promise<AuthUser | null> {
     const sb = requireClient();
-    const { data } = await sb.auth.getUser();
-    if (!data.user) return null;
+    const { data: sessionData } = await sb.auth.getSession();
+    if (!sessionData.session) return null;
+
+    const { data, error } = await sb.auth.getUser();
+    if (error || !data.user) {
+      await sb.auth.signOut().catch(() => {});
+      return null;
+    }
     try {
       return await directAuth.resolveStaffProfile(data.user.id, data.user.email ?? '');
     } catch {
@@ -442,30 +477,49 @@ export const directStaff = {
     return mapped;
   },
 
-  async toggleItemPrepared(orderId: string, itemId: string, current: boolean) {
+  async toggleItemPrepared(user: AuthUser, orderId: string, itemId: string, current: boolean) {
     const sb = requireClient();
     const { error } = await sb
       .from('order_items')
       .update({ is_prepared: !current })
       .eq('id', itemId)
-      .eq('order_id', orderId);
+      .eq('order_id', orderId)
+      .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error(error.message);
+    broadcastRealtime(`restaurant:${user.restaurantId}`, 'order:item_updated', {
+      orderId,
+      itemId,
+      isPrepared: !current,
+    });
     return !current;
   },
 
-  async updateOrderPriority(orderId: string, priority: OrderPriority) {
+  async updateOrderPriority(user: AuthUser, orderId: string, priority: OrderPriority) {
     const sb = requireClient();
-    const { error } = await sb.from('orders').update({ priority }).eq('id', orderId);
+    const { error } = await sb
+      .from('orders')
+      .update({ priority })
+      .eq('id', orderId)
+      .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error(error.message);
+    broadcastRealtime(`restaurant:${user.restaurantId}`, 'order:priority_updated', {
+      id: orderId,
+      priority,
+    });
   },
 
-  async updateOrderEta(orderId: string, estimatedMinutes: number) {
+  async updateOrderEta(user: AuthUser, orderId: string, estimatedMinutes: number) {
     const sb = requireClient();
     const { error } = await sb
       .from('orders')
       .update({ estimated_minutes: estimatedMinutes })
-      .eq('id', orderId);
+      .eq('id', orderId)
+      .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error(error.message);
+    broadcastRealtime(`restaurant:${user.restaurantId}`, 'order:eta_updated', {
+      id: orderId,
+      estimatedMinutes,
+    });
   },
 
   async updateWaiterRequest(
@@ -477,23 +531,36 @@ export const directStaff = {
     const patch: Record<string, unknown> = { status };
     if (status === 'acknowledged') patch.acknowledged_by = user.userId;
     if (status === 'resolved') patch.resolved_by = user.userId;
-    const { error } = await sb.from('waiter_requests').update(patch).eq('id', id);
+    const { error } = await sb
+      .from('waiter_requests')
+      .update(patch)
+      .eq('id', id)
+      .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error(error.message);
+    broadcastRealtime(`restaurant:${user.restaurantId}`, 'waiter:updated', { id, status });
   },
 
   async toggleAvailability(menuItemId: string, available: boolean, restaurantId?: string) {
     const sb = requireClient();
-    const { error } = await sb
+    let query = sb
       .from('menu_items')
       .update({ is_available: available })
       .eq('id', menuItemId);
+    if (restaurantId) {
+      query = query.eq('restaurant_id', restaurantId);
+    }
+    const { error } = await query;
     if (error) throw new Error(error.message);
     if (restaurantId) broadcastRealtime(`restaurant:${restaurantId}`, 'menu:updated');
   },
 
-  async updateOrderPayment(orderId: string, paymentStatus: PaymentStatus) {
+  async updateOrderPayment(user: AuthUser, orderId: string, paymentStatus: PaymentStatus) {
     const sb = requireClient();
-    const { error } = await sb.from('orders').update({ payment_status: paymentStatus }).eq('id', orderId);
+    const { error } = await sb
+      .from('orders')
+      .update({ payment_status: paymentStatus })
+      .eq('id', orderId)
+      .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error(error.message);
     await sb
       .from('payments')
@@ -501,7 +568,12 @@ export const directStaff = {
         status: paymentStatus,
         paid_at: paymentStatus === 'Paid' ? new Date().toISOString() : null,
       })
-      .eq('order_id', orderId);
+      .eq('order_id', orderId)
+      .eq('restaurant_id', user.restaurantId);
+    broadcastRealtime(`restaurant:${user.restaurantId}`, 'order:payment_updated', {
+      id: orderId,
+      paymentStatus,
+    });
   },
 
   async uploadMenuImage(user: AuthUser, file: File): Promise<string> {

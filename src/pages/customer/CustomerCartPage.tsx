@@ -34,6 +34,7 @@ export const CustomerCartPage: React.FC = () => {
     updateCartQuantity,
     removeCartItem,
     placeOrder,
+    pushToast,
   } = useTadkaStore();
 
   const [qrState, setQrState] = useState<CustomerQrLookupState>(() =>
@@ -46,9 +47,7 @@ export const CustomerCartPage: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Stable idempotency key per checkout attempt to prevent duplicate orders on double-tap
-  const idempotencyKeyRef = useRef(
-    `qr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-  );
+  const idempotencyKeyRef = useRef('');
 
   const queryR = searchParams.get('r');
   const queryT = searchParams.get('t');
@@ -66,7 +65,7 @@ export const CustomerCartPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isLiveBackend, tableToken, queryR, queryT]);
+  }, [isLiveBackend, tableToken, queryR, queryT, resolveAndLoadCustomerQr]);
 
   if (qrState.status === 'loading') {
     return (
@@ -77,7 +76,28 @@ export const CustomerCartPage: React.FC = () => {
     );
   }
 
-  if (qrState.status === 'invalid' || qrState.status === 'error') {
+  if (qrState.status === 'error') {
+    return (
+      <div className="min-h-screen bg-cream-50 flex flex-col items-center justify-center p-6 text-center">
+        <div className="w-full max-w-md rounded-3xl border border-stone-200 bg-white p-8 shadow-xl">
+          <h1 className="font-display text-2xl font-bold text-espresso-950">Unable to Load Cart</h1>
+          <p className="mt-2 text-sm text-stone-500">{qrState.message}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setQrState({ status: 'loading' });
+              void resolveAndLoadCustomerQr(tableToken, queryR, queryT).then(setQrState);
+            }}
+            className="mt-6 rounded-xl bg-forest-900 px-5 py-2.5 text-xs font-bold text-cream-50 hover:bg-forest-800 transition"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (qrState.status === 'invalid') {
     return <TableQrValidationView reason="invalid" restaurantName={db.settings.name} />;
   }
 
@@ -109,7 +129,25 @@ export const CustomerCartPage: React.FC = () => {
 
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
+    if (isSubmitting || cart.length === 0) return;
+
+    const unavailableItem = cart.find((line) => {
+      const liveItem = db.menuItems.find((m) => m.id === line.menuItemId);
+      return liveItem ? !liveItem.available : false;
+    });
+    if (unavailableItem) {
+      pushToast({
+        title: `${unavailableItem.name} is sold out`,
+        description: 'Please remove the unavailable item from your cart to continue.',
+        variant: 'warning',
+      });
+      return;
+    }
+
+    if (!idempotencyKeyRef.current) {
+      idempotencyKeyRef.current = `qr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    }
+
     setIsSubmitting(true);
     try {
       const order = await placeOrder({
@@ -121,7 +159,7 @@ export const CustomerCartPage: React.FC = () => {
         idempotencyKey: idempotencyKeyRef.current,
       });
       if (order) {
-        idempotencyKeyRef.current = `qr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        idempotencyKeyRef.current = '';
         navigate(`/menu/${tableToken}/orders${location.search}`);
       }
     } finally {

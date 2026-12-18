@@ -62,7 +62,7 @@ const ORDER_SELECT = `
  * GET /api/manager/workspace
  * Loads complete kitchen/manager workspace scoped strictly to the staff's restaurant.
  */
-managerRouter.get('/workspace', async (req, res, next) => {
+managerRouter.get('/workspace', requireRole('manager'), async (req, res, next) => {
   try {
     const restaurantId = req.staff!.restaurantId;
 

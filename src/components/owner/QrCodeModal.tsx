@@ -148,7 +148,7 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
             to={relativePath}
             className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-forest-900 py-2.5 text-xs font-bold text-cream-50 hover:bg-forest-800"
           >
-            Simulate Scan <ExternalLink className="h-3.5 w-3.5" />
+            Open Menu <ExternalLink className="h-3.5 w-3.5" />
           </Link>
         </div>
       </div>

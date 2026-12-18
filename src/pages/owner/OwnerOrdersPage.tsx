@@ -83,7 +83,16 @@ export const OwnerOrdersPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100">
-              {filtered.map((order) => (
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-5 py-12 text-center text-sm text-stone-500">
+                    {db.orders.length === 0
+                      ? 'No orders yet. Customer QR orders will appear here automatically.'
+                      : 'No orders match your current filter.'}
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((order) => (
                 <tr key={order.id} className="hover:bg-stone-50/70">
                   <td className="px-5 py-4 font-mono text-xs font-bold text-charcoal-950">
                     {order.orderNumber}
@@ -149,6 +158,9 @@ export const OwnerOrdersPage: React.FC = () => {
                       <option value="completed">Completed</option>
                       <option value="cancelled">Cancelled</option>
                     </select>
+                    <span className="mt-1 block text-[11px] text-stone-400">
+                      Updated {formatClockTime(order.updatedAt)}
+                    </span>
                   </td>
                   <td className="px-5 py-4 text-right">
                     <button
@@ -160,7 +172,8 @@ export const OwnerOrdersPage: React.FC = () => {
                     </button>
                   </td>
                 </tr>
-              ))}
+                ))
+              )}
             </tbody>
           </table>
         </div>
