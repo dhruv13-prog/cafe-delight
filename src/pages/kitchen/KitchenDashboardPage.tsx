@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import {
   BellRing,
@@ -23,6 +23,13 @@ import { useTadkaStore } from '../../context/TadkaStoreContext';
 import type { Order, OrderStatus, OrderType } from '../../types/domain';
 import { formatClockTime, formatCurrency } from '../../utils/formatters';
 import { KdsOrderCard } from '../../components/kitchen/KdsOrderCard';
+import {
+  playNewOrderSound,
+  playWaiterCallSound,
+  unlockKitchenAudio,
+} from '../../utils/kitchenSounds';
+
+const KITCHEN_SOUND_STORAGE_KEY = 'tadka_kitchen_sound_enabled';
 
 type FilterTab = 'active' | OrderStatus;
 type ViewMode = 'grid' | 'board';
@@ -40,6 +47,7 @@ export const KitchenDashboardPage: React.FC = () => {
     db,
     isLiveBackend,
     isAuthHydrating,
+    isStaffHydrating,
     updateOrderStatus,
     toggleOrderItemPrepared,
     updateOrderEstimatedMinutes,
@@ -60,9 +68,89 @@ export const KitchenDashboardPage: React.FC = () => {
   const [stockDrawerOpen, setStockDrawerOpen] = useState(false);
   const [tablesDrawerOpen, setTablesDrawerOpen] = useState(false);
   const [showBatchPrep, setShowBatchPrep] = useState(true);
-  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(KITCHEN_SOUND_STORAGE_KEY);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [nowClock, setNowClock] = useState(() => new Date());
+
+  const knownOrderIdsRef = useRef<Set<string> | null>(null);
+  const knownWaiterCallIdsRef = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(KITCHEN_SOUND_STORAGE_KEY, String(soundEnabled));
+    } catch {
+      // ignore storage failures
+    }
+  }, [soundEnabled]);
+
+  useEffect(() => {
+    if (!db.auth.kitchenAuthenticated || !soundEnabled) return;
+    const handleGesture = () => unlockKitchenAudio();
+    window.addEventListener('pointerdown', handleGesture, { passive: true });
+    window.addEventListener('keydown', handleGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleGesture);
+      window.removeEventListener('keydown', handleGesture);
+    };
+  }, [db.auth.kitchenAuthenticated, soundEnabled]);
+
+  useEffect(() => {
+    if (!db.auth.kitchenAuthenticated) {
+      knownOrderIdsRef.current = null;
+      knownWaiterCallIdsRef.current = null;
+      return;
+    }
+
+    if (knownOrderIdsRef.current === null || knownWaiterCallIdsRef.current === null) {
+      if (isAuthHydrating || isStaffHydrating) return;
+      knownOrderIdsRef.current = new Set(db.orders.map((o) => o.id));
+      knownWaiterCallIdsRef.current = new Set(db.waiterCalls.map((c) => c.id));
+      return;
+    }
+
+    let hasNewOrder = false;
+    for (const order of db.orders) {
+      if (!knownOrderIdsRef.current.has(order.id)) {
+        knownOrderIdsRef.current.add(order.id);
+        if (order.status === 'new') {
+          hasNewOrder = true;
+        }
+      }
+    }
+
+    let hasNewWaiterCall = false;
+    for (const call of db.waiterCalls) {
+      if (!knownWaiterCallIdsRef.current.has(call.id)) {
+        knownWaiterCallIdsRef.current.add(call.id);
+        if (call.status !== 'resolved') {
+          hasNewWaiterCall = true;
+        }
+      }
+    }
+
+    if (!soundEnabled) return;
+
+    if (hasNewOrder) {
+      playNewOrderSound();
+    }
+    if (hasNewWaiterCall) {
+      playWaiterCallSound(0.85, hasNewOrder ? 0.5 : 0);
+    }
+  }, [
+    db.auth.kitchenAuthenticated,
+    db.orders,
+    db.waiterCalls,
+    isAuthHydrating,
+    isStaffHydrating,
+    soundEnabled,
+  ]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowClock(new Date()), 1000);
@@ -306,9 +394,16 @@ export const KitchenDashboardPage: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setSoundEnabled((s) => !s)}
+              onClick={() => {
+                const next = !soundEnabled;
+                setSoundEnabled(next);
+                if (next) {
+                  unlockKitchenAudio();
+                  playNewOrderSound();
+                }
+              }}
               className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-charcoal-800 text-cream-100 hover:bg-charcoal-800/80"
-              title={soundEnabled ? 'Mute New Order Chime' : 'Unmute New Order Chime'}
+              title={soundEnabled ? 'Mute Order & Waiter Alerts' : 'Unmute Order & Waiter Alerts'}
             >
               {soundEnabled ? <Volume2 className="h-4 w-4 text-amber-300" /> : <VolumeX className="h-4 w-4 text-stone-400" />}
             </button>
