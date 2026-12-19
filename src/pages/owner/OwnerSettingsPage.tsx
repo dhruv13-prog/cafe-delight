@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Save } from 'lucide-react';
 import { useTadkaStore } from '../../context/TadkaStoreContext';
 import { CafeDelightLogo } from '../../components/brand/CafeDelightLogo';
+import { GpsRadiusSettingCard } from '../../components/owner/GpsRadiusSettingCard';
 
 export const OwnerSettingsPage: React.FC = () => {
   const { db, updateSettings } = useTadkaStore();
@@ -30,6 +31,10 @@ export const OwnerSettingsPage: React.FC = () => {
           Customize branding, contact details, opening hours, and tax rules applied to customer bills.
         </p>
       </div>
+
+      <GpsRadiusSettingCard
+        key={`${db.gpsSettings?.gpsEnabled ?? false}-${db.gpsSettings?.gpsRadiusMetres ?? 100}`}
+      />
 
       <form
         onSubmit={handleSubmit}

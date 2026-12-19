@@ -9,6 +9,7 @@ import { generateSecureToken, mapOrderRow, type RawOrderRow } from '../services/
 import {
   CategorySchema,
   CreateStaffSchema,
+  GpsSettingsUpdateSchema,
   MenuItemSchema,
   RestaurantSettingsUpdateSchema,
   TableCreateSchema,
@@ -93,6 +94,7 @@ ownerRouter.get('/bootstrap', async (req, res, next) => {
       ordersRes,
       waiterRes,
       staffRes,
+      gpsRes,
     ] = await Promise.all([
       supabaseAdmin.from('restaurants').select('*').eq('id', restaurantId).single(),
       supabaseAdmin
@@ -132,6 +134,11 @@ ownerRouter.get('/bootstrap', async (req, res, next) => {
         .select('id, role, is_active, created_at, profiles!inner(id, full_name, email, phone)')
         .eq('restaurant_id', restaurantId)
         .order('created_at', { ascending: true }),
+      supabaseAdmin
+        .from('restaurant_gps_settings')
+        .select('gps_enabled, gps_radius_metres, updated_at')
+        .eq('restaurant_id', restaurantId)
+        .maybeSingle(),
     ]);
 
     if (restRes.error) throw restRes.error;
@@ -287,8 +294,15 @@ ownerRouter.get('/bootstrap', async (req, res, next) => {
       };
     });
 
+    const gpsSettings = {
+      gpsEnabled: Boolean(gpsRes.data?.gps_enabled ?? false),
+      gpsRadiusMetres: Number(gpsRes.data?.gps_radius_metres ?? 100),
+      updatedAt: gpsRes.data?.updated_at ?? undefined,
+    };
+
     res.json({
       settings,
+      gpsSettings,
       categories,
       menuItems,
       tables,
@@ -563,6 +577,110 @@ ownerRouter.delete('/categories/:id', async (req, res, next) => {
 });
 
 /**
+ * Owner-only GPS Radius Settings
+ */
+ownerRouter.get('/gps-settings', async (req, res, next) => {
+  try {
+    const restaurantId = req.staff!.restaurantId;
+    const { data: existing, error } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .select('gps_enabled, gps_radius_metres, updated_at')
+      .eq('restaurant_id', restaurantId)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!existing) {
+      const { data: created, error: insErr } = await supabaseAdmin
+        .from('restaurant_gps_settings')
+        .upsert(
+          { restaurant_id: restaurantId, gps_enabled: false, gps_radius_metres: 100 },
+          { onConflict: 'restaurant_id' },
+        )
+        .select('gps_enabled, gps_radius_metres, updated_at')
+        .single();
+      if (insErr) throw insErr;
+
+      res.json({
+        gpsEnabled: Boolean(created.gps_enabled),
+        gpsRadiusMetres: Number(created.gps_radius_metres),
+        updatedAt: created.updated_at,
+      });
+      return;
+    }
+
+    res.json({
+      gpsEnabled: Boolean(existing.gps_enabled),
+      gpsRadiusMetres: Number(existing.gps_radius_metres),
+      updatedAt: existing.updated_at,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+ownerRouter.put('/gps-settings', async (req, res, next) => {
+  try {
+    const body = GpsSettingsUpdateSchema.parse(req.body);
+    const restaurantId = req.staff!.restaurantId;
+
+    const { data: current } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .select('settings_version, restaurant_lat, restaurant_lng')
+      .eq('restaurant_id', restaurantId)
+      .maybeSingle();
+
+    const nextVersion = Number(current?.settings_version ?? 0) + 1;
+
+    const { data: saved, error } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .upsert(
+        {
+          restaurant_id: restaurantId,
+          gps_enabled: body.gpsEnabled,
+          gps_radius_metres: body.gpsRadiusMetres,
+          restaurant_lat: body.latitude ?? current?.restaurant_lat ?? 12.97837,
+          restaurant_lng: body.longitude ?? current?.restaurant_lng ?? 77.64084,
+          settings_version: nextVersion,
+        },
+        { onConflict: 'restaurant_id' },
+      )
+      .select('gps_enabled, gps_radius_metres, settings_version, updated_at')
+      .single();
+
+    if (error) throw error;
+
+    await supabaseAdmin
+      .from('gps_verifications')
+      .update({ revoked_at: new Date().toISOString() })
+      .eq('restaurant_id', restaurantId)
+      .is('revoked_at', null);
+
+    await supabaseAdmin.from('audit_logs').insert({
+      restaurant_id: restaurantId,
+      actor_user_id: req.staff!.userId,
+      actor_role: 'owner',
+      action: 'gps.settings_updated',
+      entity_type: 'restaurant_gps_settings',
+      entity_id: restaurantId,
+      metadata: {
+        gps_enabled: saved.gps_enabled,
+        gps_radius_metres: saved.gps_radius_metres,
+        settings_version: saved.settings_version,
+      },
+    });
+
+    res.json({
+      gpsEnabled: Boolean(saved.gps_enabled),
+      gpsRadiusMetres: Number(saved.gps_radius_metres),
+      updatedAt: saved.updated_at,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
  * Menu Item Image Upload -> Supabase Storage ('menu-images')
  */
 ownerRouter.post('/menu/upload-image', upload.single('image'), async (req, res, next) => {
@@ -751,6 +869,110 @@ ownerRouter.delete('/menu/:id', async (req, res, next) => {
 });
 
 /**
+ * Owner-only GPS Radius Settings
+ */
+ownerRouter.get('/gps-settings', async (req, res, next) => {
+  try {
+    const restaurantId = req.staff!.restaurantId;
+    const { data: existing, error } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .select('gps_enabled, gps_radius_metres, updated_at')
+      .eq('restaurant_id', restaurantId)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!existing) {
+      const { data: created, error: insErr } = await supabaseAdmin
+        .from('restaurant_gps_settings')
+        .upsert(
+          { restaurant_id: restaurantId, gps_enabled: false, gps_radius_metres: 100 },
+          { onConflict: 'restaurant_id' },
+        )
+        .select('gps_enabled, gps_radius_metres, updated_at')
+        .single();
+      if (insErr) throw insErr;
+
+      res.json({
+        gpsEnabled: Boolean(created.gps_enabled),
+        gpsRadiusMetres: Number(created.gps_radius_metres),
+        updatedAt: created.updated_at,
+      });
+      return;
+    }
+
+    res.json({
+      gpsEnabled: Boolean(existing.gps_enabled),
+      gpsRadiusMetres: Number(existing.gps_radius_metres),
+      updatedAt: existing.updated_at,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+ownerRouter.put('/gps-settings', async (req, res, next) => {
+  try {
+    const body = GpsSettingsUpdateSchema.parse(req.body);
+    const restaurantId = req.staff!.restaurantId;
+
+    const { data: current } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .select('settings_version, restaurant_lat, restaurant_lng')
+      .eq('restaurant_id', restaurantId)
+      .maybeSingle();
+
+    const nextVersion = Number(current?.settings_version ?? 0) + 1;
+
+    const { data: saved, error } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .upsert(
+        {
+          restaurant_id: restaurantId,
+          gps_enabled: body.gpsEnabled,
+          gps_radius_metres: body.gpsRadiusMetres,
+          restaurant_lat: body.latitude ?? current?.restaurant_lat ?? 12.97837,
+          restaurant_lng: body.longitude ?? current?.restaurant_lng ?? 77.64084,
+          settings_version: nextVersion,
+        },
+        { onConflict: 'restaurant_id' },
+      )
+      .select('gps_enabled, gps_radius_metres, settings_version, updated_at')
+      .single();
+
+    if (error) throw error;
+
+    await supabaseAdmin
+      .from('gps_verifications')
+      .update({ revoked_at: new Date().toISOString() })
+      .eq('restaurant_id', restaurantId)
+      .is('revoked_at', null);
+
+    await supabaseAdmin.from('audit_logs').insert({
+      restaurant_id: restaurantId,
+      actor_user_id: req.staff!.userId,
+      actor_role: 'owner',
+      action: 'gps.settings_updated',
+      entity_type: 'restaurant_gps_settings',
+      entity_id: restaurantId,
+      metadata: {
+        gps_enabled: saved.gps_enabled,
+        gps_radius_metres: saved.gps_radius_metres,
+        settings_version: saved.settings_version,
+      },
+    });
+
+    res.json({
+      gpsEnabled: Boolean(saved.gps_enabled),
+      gpsRadiusMetres: Number(saved.gps_radius_metres),
+      updatedAt: saved.updated_at,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
  * Tables & QR Sessions Management
  */
 ownerRouter.post('/tables', async (req, res, next) => {
@@ -863,6 +1085,110 @@ ownerRouter.delete('/tables/:id', async (req, res, next) => {
       throw new HttpError(409, 'Cannot delete a table that has historical orders. Deactivate it instead.');
     }
     res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Owner-only GPS Radius Settings
+ */
+ownerRouter.get('/gps-settings', async (req, res, next) => {
+  try {
+    const restaurantId = req.staff!.restaurantId;
+    const { data: existing, error } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .select('gps_enabled, gps_radius_metres, updated_at')
+      .eq('restaurant_id', restaurantId)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!existing) {
+      const { data: created, error: insErr } = await supabaseAdmin
+        .from('restaurant_gps_settings')
+        .upsert(
+          { restaurant_id: restaurantId, gps_enabled: false, gps_radius_metres: 100 },
+          { onConflict: 'restaurant_id' },
+        )
+        .select('gps_enabled, gps_radius_metres, updated_at')
+        .single();
+      if (insErr) throw insErr;
+
+      res.json({
+        gpsEnabled: Boolean(created.gps_enabled),
+        gpsRadiusMetres: Number(created.gps_radius_metres),
+        updatedAt: created.updated_at,
+      });
+      return;
+    }
+
+    res.json({
+      gpsEnabled: Boolean(existing.gps_enabled),
+      gpsRadiusMetres: Number(existing.gps_radius_metres),
+      updatedAt: existing.updated_at,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+ownerRouter.put('/gps-settings', async (req, res, next) => {
+  try {
+    const body = GpsSettingsUpdateSchema.parse(req.body);
+    const restaurantId = req.staff!.restaurantId;
+
+    const { data: current } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .select('settings_version, restaurant_lat, restaurant_lng')
+      .eq('restaurant_id', restaurantId)
+      .maybeSingle();
+
+    const nextVersion = Number(current?.settings_version ?? 0) + 1;
+
+    const { data: saved, error } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .upsert(
+        {
+          restaurant_id: restaurantId,
+          gps_enabled: body.gpsEnabled,
+          gps_radius_metres: body.gpsRadiusMetres,
+          restaurant_lat: body.latitude ?? current?.restaurant_lat ?? 12.97837,
+          restaurant_lng: body.longitude ?? current?.restaurant_lng ?? 77.64084,
+          settings_version: nextVersion,
+        },
+        { onConflict: 'restaurant_id' },
+      )
+      .select('gps_enabled, gps_radius_metres, settings_version, updated_at')
+      .single();
+
+    if (error) throw error;
+
+    await supabaseAdmin
+      .from('gps_verifications')
+      .update({ revoked_at: new Date().toISOString() })
+      .eq('restaurant_id', restaurantId)
+      .is('revoked_at', null);
+
+    await supabaseAdmin.from('audit_logs').insert({
+      restaurant_id: restaurantId,
+      actor_user_id: req.staff!.userId,
+      actor_role: 'owner',
+      action: 'gps.settings_updated',
+      entity_type: 'restaurant_gps_settings',
+      entity_id: restaurantId,
+      metadata: {
+        gps_enabled: saved.gps_enabled,
+        gps_radius_metres: saved.gps_radius_metres,
+        settings_version: saved.settings_version,
+      },
+    });
+
+    res.json({
+      gpsEnabled: Boolean(saved.gps_enabled),
+      gpsRadiusMetres: Number(saved.gps_radius_metres),
+      updatedAt: saved.updated_at,
+    });
   } catch (err) {
     next(err);
   }
@@ -1061,6 +1387,110 @@ ownerRouter.patch('/settings', async (req, res, next) => {
 });
 
 /**
+ * Owner-only GPS Radius Settings
+ */
+ownerRouter.get('/gps-settings', async (req, res, next) => {
+  try {
+    const restaurantId = req.staff!.restaurantId;
+    const { data: existing, error } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .select('gps_enabled, gps_radius_metres, updated_at')
+      .eq('restaurant_id', restaurantId)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!existing) {
+      const { data: created, error: insErr } = await supabaseAdmin
+        .from('restaurant_gps_settings')
+        .upsert(
+          { restaurant_id: restaurantId, gps_enabled: false, gps_radius_metres: 100 },
+          { onConflict: 'restaurant_id' },
+        )
+        .select('gps_enabled, gps_radius_metres, updated_at')
+        .single();
+      if (insErr) throw insErr;
+
+      res.json({
+        gpsEnabled: Boolean(created.gps_enabled),
+        gpsRadiusMetres: Number(created.gps_radius_metres),
+        updatedAt: created.updated_at,
+      });
+      return;
+    }
+
+    res.json({
+      gpsEnabled: Boolean(existing.gps_enabled),
+      gpsRadiusMetres: Number(existing.gps_radius_metres),
+      updatedAt: existing.updated_at,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+ownerRouter.put('/gps-settings', async (req, res, next) => {
+  try {
+    const body = GpsSettingsUpdateSchema.parse(req.body);
+    const restaurantId = req.staff!.restaurantId;
+
+    const { data: current } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .select('settings_version, restaurant_lat, restaurant_lng')
+      .eq('restaurant_id', restaurantId)
+      .maybeSingle();
+
+    const nextVersion = Number(current?.settings_version ?? 0) + 1;
+
+    const { data: saved, error } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .upsert(
+        {
+          restaurant_id: restaurantId,
+          gps_enabled: body.gpsEnabled,
+          gps_radius_metres: body.gpsRadiusMetres,
+          restaurant_lat: body.latitude ?? current?.restaurant_lat ?? 12.97837,
+          restaurant_lng: body.longitude ?? current?.restaurant_lng ?? 77.64084,
+          settings_version: nextVersion,
+        },
+        { onConflict: 'restaurant_id' },
+      )
+      .select('gps_enabled, gps_radius_metres, settings_version, updated_at')
+      .single();
+
+    if (error) throw error;
+
+    await supabaseAdmin
+      .from('gps_verifications')
+      .update({ revoked_at: new Date().toISOString() })
+      .eq('restaurant_id', restaurantId)
+      .is('revoked_at', null);
+
+    await supabaseAdmin.from('audit_logs').insert({
+      restaurant_id: restaurantId,
+      actor_user_id: req.staff!.userId,
+      actor_role: 'owner',
+      action: 'gps.settings_updated',
+      entity_type: 'restaurant_gps_settings',
+      entity_id: restaurantId,
+      metadata: {
+        gps_enabled: saved.gps_enabled,
+        gps_radius_metres: saved.gps_radius_metres,
+        settings_version: saved.settings_version,
+      },
+    });
+
+    res.json({
+      gpsEnabled: Boolean(saved.gps_enabled),
+      gpsRadiusMetres: Number(saved.gps_radius_metres),
+      updatedAt: saved.updated_at,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
  * Manager / Staff Account Management (Owner Only)
  */
 ownerRouter.get('/staff', async (req, res, next) => {
@@ -1222,6 +1652,110 @@ ownerRouter.delete('/staff/:id', async (req, res, next) => {
     if (error) throw error;
 
     res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Owner-only GPS Radius Settings
+ */
+ownerRouter.get('/gps-settings', async (req, res, next) => {
+  try {
+    const restaurantId = req.staff!.restaurantId;
+    const { data: existing, error } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .select('gps_enabled, gps_radius_metres, updated_at')
+      .eq('restaurant_id', restaurantId)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!existing) {
+      const { data: created, error: insErr } = await supabaseAdmin
+        .from('restaurant_gps_settings')
+        .upsert(
+          { restaurant_id: restaurantId, gps_enabled: false, gps_radius_metres: 100 },
+          { onConflict: 'restaurant_id' },
+        )
+        .select('gps_enabled, gps_radius_metres, updated_at')
+        .single();
+      if (insErr) throw insErr;
+
+      res.json({
+        gpsEnabled: Boolean(created.gps_enabled),
+        gpsRadiusMetres: Number(created.gps_radius_metres),
+        updatedAt: created.updated_at,
+      });
+      return;
+    }
+
+    res.json({
+      gpsEnabled: Boolean(existing.gps_enabled),
+      gpsRadiusMetres: Number(existing.gps_radius_metres),
+      updatedAt: existing.updated_at,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+ownerRouter.put('/gps-settings', async (req, res, next) => {
+  try {
+    const body = GpsSettingsUpdateSchema.parse(req.body);
+    const restaurantId = req.staff!.restaurantId;
+
+    const { data: current } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .select('settings_version, restaurant_lat, restaurant_lng')
+      .eq('restaurant_id', restaurantId)
+      .maybeSingle();
+
+    const nextVersion = Number(current?.settings_version ?? 0) + 1;
+
+    const { data: saved, error } = await supabaseAdmin
+      .from('restaurant_gps_settings')
+      .upsert(
+        {
+          restaurant_id: restaurantId,
+          gps_enabled: body.gpsEnabled,
+          gps_radius_metres: body.gpsRadiusMetres,
+          restaurant_lat: body.latitude ?? current?.restaurant_lat ?? 12.97837,
+          restaurant_lng: body.longitude ?? current?.restaurant_lng ?? 77.64084,
+          settings_version: nextVersion,
+        },
+        { onConflict: 'restaurant_id' },
+      )
+      .select('gps_enabled, gps_radius_metres, settings_version, updated_at')
+      .single();
+
+    if (error) throw error;
+
+    await supabaseAdmin
+      .from('gps_verifications')
+      .update({ revoked_at: new Date().toISOString() })
+      .eq('restaurant_id', restaurantId)
+      .is('revoked_at', null);
+
+    await supabaseAdmin.from('audit_logs').insert({
+      restaurant_id: restaurantId,
+      actor_user_id: req.staff!.userId,
+      actor_role: 'owner',
+      action: 'gps.settings_updated',
+      entity_type: 'restaurant_gps_settings',
+      entity_id: restaurantId,
+      metadata: {
+        gps_enabled: saved.gps_enabled,
+        gps_radius_metres: saved.gps_radius_metres,
+        settings_version: saved.settings_version,
+      },
+    });
+
+    res.json({
+      gpsEnabled: Boolean(saved.gps_enabled),
+      gpsRadiusMetres: Number(saved.gps_radius_metres),
+      updatedAt: saved.updated_at,
+    });
   } catch (err) {
     next(err);
   }

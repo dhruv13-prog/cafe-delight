@@ -23,6 +23,13 @@ function mapPostgresRpcError(message: string): { status: number; code: string; m
     ['ITEM_UNAVAILABLE:', 409, 'ITEM_UNAVAILABLE'],
     ['ORDER_NOT_FOUND:', 404, 'ORDER_NOT_FOUND'],
     ['INVALID_TRANSITION:', 409, 'INVALID_TRANSITION'],
+    ['GPS_VERIFICATION_REQUIRED:', 403, 'GPS_VERIFICATION_REQUIRED'],
+    ['GPS_AUTHORIZATION_INVALID:', 403, 'GPS_AUTHORIZATION_INVALID'],
+    ['GPS_OUT_OF_RANGE:', 403, 'GPS_OUT_OF_RANGE'],
+    ['INVALID_COORDINATES:', 400, 'INVALID_COORDINATES'],
+    ['INVALID_INPUT:', 400, 'INVALID_INPUT'],
+    ['FORBIDDEN:', 403, 'FORBIDDEN'],
+    ['UNAUTHORIZED:', 401, 'UNAUTHORIZED'],
   ];
 
   for (const [prefix, status, code] of known) {

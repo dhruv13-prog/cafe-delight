@@ -3,7 +3,7 @@ import { broadcastRestaurantEvent, supabaseAdmin } from '../config/supabase.js';
 import { HttpError } from '../middleware/errorHandler.js';
 import { publicOrderLimiter } from '../middleware/rateLimiter.js';
 import { mapOrderRow, type RawOrderRow } from '../services/orderMapper.js';
-import { PlaceQrOrderSchema, WaiterRequestSchema } from '../validators/schemas.js';
+import { PlaceQrOrderSchema, VerifyGpsLocationSchema, WaiterRequestSchema } from '../validators/schemas.js';
 
 export const publicRouter = Router();
 
@@ -368,6 +368,28 @@ publicRouter.get('/orders/:token', async (req, res, next) => {
 });
 
 /**
+ * POST /api/public/verify-gps
+ * Verifies customer coordinates against restaurant GPS radius on the backend
+ * without exposing owner GPS configuration.
+ */
+publicRouter.post('/verify-gps', publicOrderLimiter, async (req, res, next) => {
+  try {
+    const body = VerifyGpsLocationSchema.parse(req.body);
+    const { data, error } = await supabaseAdmin.rpc('verify_qr_gps_location', {
+      p_token: body.qrToken,
+      p_latitude: body.latitude,
+      p_longitude: body.longitude,
+    });
+    if (error) {
+      throw new Error(error.message);
+    }
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
  * POST /api/public/orders
  * Transaction-safe order creation with server-side price/tax verification.
  */
@@ -388,6 +410,9 @@ publicRouter.post('/orders', publicOrderLimiter, async (req, res, next) => {
       p_kitchen_note: body.kitchenNote,
       p_idempotency_key: body.idempotencyKey ?? null,
       p_items: body.items,
+      p_gps_auth_token: body.gpsAuthToken ?? null,
+      p_customer_lat: body.customerLat ?? null,
+      p_customer_lng: body.customerLng ?? null,
     });
 
     if (rpcErr) {

@@ -1,5 +1,6 @@
 import type {
   AuthUser,
+  GpsSettings,
   MenuCategoryRecord,
   MenuItem,
   Order,
@@ -201,6 +202,9 @@ export const publicApi = {
     paymentMethod: PaymentMethod;
     kitchenNote: string;
     idempotencyKey: string;
+    gpsAuthToken?: string;
+    customerLat?: number;
+    customerLng?: number;
     items: Array<{
       menuItemId: string;
       quantity: number;
@@ -212,6 +216,19 @@ export const publicApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  verifyGpsLocation: (payload: {
+    qrToken: string;
+    latitude: number;
+    longitude: number;
+  }) =>
+    rawFetch<{ gpsRequired: boolean; authorized: boolean; gpsAuthToken: string | null }>(
+      '/api/public/verify-gps',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
 
   requestWaiter: (payload: {
     qrToken: string;
@@ -297,6 +314,7 @@ export const ownerApi = {
   getBootstrap: () =>
     rawFetch<{
       settings: RestaurantSettings;
+      gpsSettings?: GpsSettings;
       categories: MenuCategoryRecord[];
       menuItems: MenuItem[];
       tables: TableInfo[];
@@ -394,6 +412,20 @@ export const ownerApi = {
     rawFetch<{ ok: boolean }>(
       '/api/owner/settings',
       { method: 'PATCH', body: JSON.stringify(patch) },
+      true,
+    ),
+
+  getGpsSettings: () => rawFetch<GpsSettings>('/api/owner/gps-settings', {}, true),
+
+  saveGpsSettings: (payload: {
+    gpsEnabled: boolean;
+    gpsRadiusMetres: number;
+    latitude?: number;
+    longitude?: number;
+  }) =>
+    rawFetch<GpsSettings>(
+      '/api/owner/gps-settings',
+      { method: 'PUT', body: JSON.stringify(payload) },
       true,
     ),
 

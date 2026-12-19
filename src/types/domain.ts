@@ -170,6 +170,12 @@ export interface RestaurantSettings {
   qrBaseUrl?: string;
 }
 
+export interface GpsSettings {
+  gpsEnabled: boolean;
+  gpsRadiusMetres: number;
+  updatedAt?: string;
+}
+
 export interface MenuCategoryRecord {
   id: string;
   name: string;
@@ -245,6 +251,7 @@ export interface AuthState {
 
 export interface TadkaDatabase {
   settings: RestaurantSettings;
+  gpsSettings?: GpsSettings;
   categories?: MenuCategoryRecord[];
   menuItems: MenuItem[];
   tables: TableInfo[];

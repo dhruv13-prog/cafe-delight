@@ -20,6 +20,7 @@ import { broadcastRealtime, directAuth, directPublic, directStaff } from '../ser
 import type {
   AuthUser,
   CartItem,
+  GpsSettings,
   MenuItem,
   Order,
   OrderPriority,
@@ -117,6 +118,12 @@ interface TadkaStoreContextValue {
 
   // Staff & Settings & Analytics (Owner)
   updateSettings: (patch: Partial<RestaurantSettings>) => Promise<void>;
+  saveGpsSettings: (payload: {
+    gpsEnabled: boolean;
+    gpsRadiusMetres: number;
+    latitude?: number;
+    longitude?: number;
+  }) => Promise<boolean>;
   fetchOwnerAnalytics: (period: 'daily' | 'weekly' | 'monthly') => Promise<OwnerAnalyticsResponse | null>;
   createStaffMember: (payload: {
     fullName: string;
@@ -157,6 +164,10 @@ function createEmptyDatabase(): TadkaDatabase {
       currencySymbol: '₹',
       gstNumber: '',
       wifiPassword: '',
+    },
+    gpsSettings: {
+      gpsEnabled: false,
+      gpsRadiusMetres: 100,
     },
     categories: [],
     menuItems: [],
@@ -255,6 +266,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           setDb((prev) => ({
             ...prev,
             settings: data.settings,
+            gpsSettings: data.gpsSettings ?? prev.gpsSettings,
             categories: data.categories,
             menuItems: data.menuItems,
             tables: data.tables,
@@ -1030,8 +1042,90 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             })),
           };
 
+          const submitDirect = async (gpsAuthToken?: string, customerLat?: number, customerLng?: number) =>
+            directPublic.placeOrder({
+              ...payload,
+              gpsAuthToken,
+              customerLat,
+              customerLng,
+            });
+
+          const submitApi = async (gpsAuthToken?: string, customerLat?: number, customerLng?: number) =>
+            publicApi.placeOrder({
+              ...payload,
+              gpsAuthToken,
+              customerLat,
+              customerLng,
+            });
+
+          const gpsKey = `tadka_qr_gps_auth_${tableToken}`;
+          let cachedGpsToken: string | undefined;
+          try {
+            cachedGpsToken = window.sessionStorage.getItem(gpsKey) || undefined;
+          } catch {
+            cachedGpsToken = undefined;
+          }
+
+          const isGpsChallengeError = (err: unknown): boolean => {
+            if (err instanceof ApiRequestError) {
+              return (
+                err.code === 'GPS_VERIFICATION_REQUIRED' ||
+                err.code === 'GPS_AUTHORIZATION_INVALID'
+              );
+            }
+            const msg = err instanceof Error ? err.message : '';
+            return (
+              msg.includes('GPS_VERIFICATION_REQUIRED') ||
+              msg.includes('GPS_AUTHORIZATION_INVALID')
+            );
+          };
+
+          const getCustomerCoords = (): Promise<{ latitude: number; longitude: number }> =>
+            new Promise((resolve, reject) => {
+              if (typeof navigator === 'undefined' || !navigator.geolocation) {
+                reject(new Error('GPS location is required by this restaurant, but your browser does not support geolocation.'));
+                return;
+              }
+              navigator.geolocation.getCurrentPosition(
+                (pos) => resolve({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
+                () =>
+                  reject(
+                    new Error(
+                      'Location access is required to place an order at this restaurant. Please allow GPS access and try again.',
+                    ),
+                  ),
+                { enableHighAccuracy: true, timeout: 10_000, maximumAge: 15_000 },
+              );
+            });
+
           if (useDirectSupabase) {
-            const rpc = await directPublic.placeOrder(payload);
+            let rpc: Awaited<ReturnType<typeof directPublic.placeOrder>>;
+            try {
+              rpc = await submitDirect(cachedGpsToken);
+            } catch (firstErr) {
+              if (!isGpsChallengeError(firstErr)) throw firstErr;
+              try {
+                window.sessionStorage.removeItem(gpsKey);
+              } catch {
+                // ignore
+              }
+              const coords = await getCustomerCoords();
+              const verified = await directPublic.verifyGpsLocation(
+                tableToken,
+                coords.latitude,
+                coords.longitude,
+              );
+              const freshToken = verified.gpsAuthToken ?? undefined;
+              if (freshToken) {
+                try {
+                  window.sessionStorage.setItem(gpsKey, freshToken);
+                } catch {
+                  // ignore
+                }
+              }
+              rpc = await submitDirect(freshToken, coords.latitude, coords.longitude);
+            }
+
             let createdOrder = rpc.order ?? null;
             let restaurantUuid = rpc.restaurantUuid ?? db.settings.restaurantUuid;
             let nextTableOrders: Order[] | null = null;
@@ -1077,7 +1171,33 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             return createdOrder;
           }
 
-          const resp = await publicApi.placeOrder(payload);
+          let resp: Awaited<ReturnType<typeof publicApi.placeOrder>>;
+          try {
+            resp = await submitApi(cachedGpsToken);
+          } catch (firstErr) {
+            if (!isGpsChallengeError(firstErr)) throw firstErr;
+            try {
+              window.sessionStorage.removeItem(gpsKey);
+            } catch {
+              // ignore
+            }
+            const coords = await getCustomerCoords();
+            const verified = await publicApi.verifyGpsLocation({
+              qrToken: tableToken,
+              latitude: coords.latitude,
+              longitude: coords.longitude,
+            });
+            const freshToken = verified.gpsAuthToken ?? undefined;
+            if (freshToken) {
+              try {
+                window.sessionStorage.setItem(gpsKey, freshToken);
+              } catch {
+                // ignore
+              }
+            }
+            resp = await submitApi(freshToken, coords.latitude, coords.longitude);
+          }
+
           setDb((prev) => ({
             ...prev,
             orders: [
@@ -1938,6 +2058,46 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [db.auth.currentUser, pushToast],
   );
 
+  const saveGpsSettings = useCallback(
+    async (payload: {
+      gpsEnabled: boolean;
+      gpsRadiusMetres: number;
+      latitude?: number;
+      longitude?: number;
+    }): Promise<boolean> => {
+      if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+        pushToast({ title: 'Authentication required', variant: 'error' });
+        return false;
+      }
+      if (db.auth.currentUser?.role !== 'owner') {
+        pushToast({ title: 'Owner access required', variant: 'error' });
+        return false;
+      }
+      try {
+        let saved: GpsSettings;
+        if (isBackendConfigured) {
+          saved = await ownerApi.saveGpsSettings(payload);
+        } else {
+          saved = await directStaff.saveGpsSettings(db.auth.currentUser, payload);
+        }
+        setDb((prev) => ({
+          ...prev,
+          gpsSettings: saved,
+        }));
+        pushToast({ title: 'GPS settings saved', variant: 'success' });
+        return true;
+      } catch (err) {
+        pushToast({
+          title: 'Failed to save GPS settings',
+          description: err instanceof Error ? err.message : undefined,
+          variant: 'error',
+        });
+        return false;
+      }
+    },
+    [db.auth.currentUser, pushToast],
+  );
+
   const fetchOwnerAnalytics = useCallback(
     async (period: 'daily' | 'weekly' | 'monthly'): Promise<OwnerAnalyticsResponse | null> => {
       if (useDirectSupabase && db.auth.currentUser) {
@@ -2155,6 +2315,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
     setDb((prev) => ({
       ...prev,
+      gpsSettings: { gpsEnabled: false, gpsRadiusMetres: 100 },
       auth: { ownerAuthenticated: false, kitchenAuthenticated: false, currentUser: null },
     }));
   }, []);
@@ -2244,6 +2405,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
     setDb((prev) => ({
       ...prev,
+      gpsSettings: { gpsEnabled: false, gpsRadiusMetres: 100 },
       auth: { ownerAuthenticated: false, kitchenAuthenticated: false, currentUser: null },
     }));
   }, []);
@@ -2288,6 +2450,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       regenerateAllTableQrs,
       toggleTableActive,
       updateSettings,
+      saveGpsSettings,
       fetchOwnerAnalytics,
       createStaffMember,
       updateStaffMember,
@@ -2337,6 +2500,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       regenerateAllTableQrs,
       toggleTableActive,
       updateSettings,
+      saveGpsSettings,
       fetchOwnerAnalytics,
       createStaffMember,
       updateStaffMember,

@@ -1,5 +1,6 @@
 import type {
   AuthUser,
+  GpsSettings,
   MenuCategoryRecord,
   MenuItem,
   Order,
@@ -269,6 +270,9 @@ export const directPublic = {
     paymentMethod: PaymentMethod;
     kitchenNote: string;
     idempotencyKey: string;
+    gpsAuthToken?: string;
+    customerLat?: number;
+    customerLng?: number;
     items: Array<{
       menuItemId: string;
       quantity: number;
@@ -285,6 +289,9 @@ export const directPublic = {
       p_kitchen_note: payload.kitchenNote,
       p_idempotency_key: payload.idempotencyKey,
       p_items: payload.items,
+      p_gps_auth_token: payload.gpsAuthToken ?? null,
+      p_customer_lat: payload.customerLat ?? null,
+      p_customer_lng: payload.customerLng ?? null,
     });
     if (error) throw new Error(error.message);
     return data as {
@@ -296,6 +303,21 @@ export const directPublic = {
       restaurantUuid?: string;
       order?: Order;
     };
+  },
+
+  async verifyGpsLocation(
+    token: string,
+    latitude: number,
+    longitude: number,
+  ): Promise<{ gpsRequired: boolean; authorized: boolean; gpsAuthToken: string | null }> {
+    const sb = requireClient();
+    const { data, error } = await sb.rpc('verify_qr_gps_location', {
+      p_token: token,
+      p_latitude: latitude,
+      p_longitude: longitude,
+    });
+    if (error) throw new Error(error.message);
+    return data as { gpsRequired: boolean; authorized: boolean; gpsAuthToken: string | null };
   },
 
   async requestWaiter(
@@ -319,7 +341,7 @@ export const directStaff = {
     const sb = requireClient(user.role);
     const rid = user.restaurantId;
 
-    const [restRes, setRes, catRes, menuRes, tblRes, ordRes, wcRes, staffRes] = await Promise.all([
+    const [restRes, setRes, catRes, menuRes, tblRes, ordRes, wcRes, staffRes, gpsRes] = await Promise.all([
       sb.from('restaurants').select('*').eq('id', rid).single(),
       sb.from('restaurant_settings').select('*').eq('restaurant_id', rid).single(),
       sb.from('menu_categories').select('*').eq('restaurant_id', rid).order('sort_order', { ascending: true }),
@@ -330,6 +352,9 @@ export const directStaff = {
       user.role === 'owner'
         ? sb.from('restaurant_staff').select('id, role, is_active, created_at, profiles!inner(id, full_name, email, phone)').eq('restaurant_id', rid).order('created_at', { ascending: true })
         : Promise.resolve({ data: [], error: null }),
+      user.role === 'owner'
+        ? sb.rpc('owner_get_gps_settings')
+        : Promise.resolve({ data: null, error: null }),
     ]);
 
     if (restRes.error) throw restRes.error;
@@ -464,7 +489,12 @@ export const directStaff = {
       };
     });
 
-    return { settings, categories, menuItems, tables, orders, waiterCalls, staff };
+    const gpsSettings: GpsSettings | undefined =
+      user.role === 'owner'
+        ? ((gpsRes.data as GpsSettings | null) ?? { gpsEnabled: false, gpsRadiusMetres: 100 })
+        : undefined;
+
+    return { settings, gpsSettings, categories, menuItems, tables, orders, waiterCalls, staff };
   },
 
   async updateOrderStatus(
@@ -1073,6 +1103,39 @@ export const directStaff = {
       throw new Error(rpcErr.message);
     }
     return staffData as StaffMember;
+  },
+
+  async getGpsSettings(user: AuthUser): Promise<GpsSettings> {
+    if (user.role !== 'owner') {
+      throw new Error('Only an active restaurant owner can view GPS settings.');
+    }
+    const sb = requireClient(user.role);
+    const { data, error } = await sb.rpc('owner_get_gps_settings');
+    if (error) throw new Error(error.message);
+    return data as GpsSettings;
+  },
+
+  async saveGpsSettings(
+    user: AuthUser,
+    payload: {
+      gpsEnabled: boolean;
+      gpsRadiusMetres: number;
+      latitude?: number;
+      longitude?: number;
+    },
+  ): Promise<GpsSettings> {
+    if (user.role !== 'owner') {
+      throw new Error('Only an active restaurant owner can modify GPS settings.');
+    }
+    const sb = requireClient(user.role);
+    const { data, error } = await sb.rpc('owner_save_gps_settings', {
+      p_gps_enabled: payload.gpsEnabled,
+      p_gps_radius_metres: payload.gpsRadiusMetres,
+      p_latitude: payload.latitude ?? null,
+      p_longitude: payload.longitude ?? null,
+    });
+    if (error) throw new Error(error.message);
+    return data as GpsSettings;
   },
 
   async updateStaffMember(

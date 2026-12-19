@@ -15,6 +15,9 @@ export const PlaceQrOrderSchema = z.object({
   paymentMethod: z.enum(['UPI', 'Card', 'Cash', 'Apple Pay']).default('UPI'),
   kitchenNote: z.string().max(300).optional().default(''),
   idempotencyKey: z.string().min(6).max(128).optional(),
+  gpsAuthToken: z.string().min(8).max(128).optional(),
+  customerLat: z.number().finite().min(-90).max(90).optional(),
+  customerLng: z.number().finite().min(-180).max(180).optional(),
   items: z
     .array(
       z.object({
@@ -136,4 +139,26 @@ export const CreateStaffSchema = z.object({
 export const UpdateStaffSchema = z.object({
   role: z.enum(['manager', 'owner']).optional(),
   isActive: z.boolean().optional(),
+});
+
+export const GpsSettingsUpdateSchema = z
+  .object({
+    gpsEnabled: z.boolean(),
+    gpsRadiusMetres: z
+      .number()
+      .int('Radius must be a whole number in metres')
+      .min(10, 'Minimum radius is 10 metres')
+      .max(2000, 'Maximum radius is 2000 metres'),
+    latitude: z.number().finite().min(-90).max(90).optional(),
+    longitude: z.number().finite().min(-180).max(180).optional(),
+  })
+  .refine(
+    (d) => (d.latitude === undefined && d.longitude === undefined) || (d.latitude !== undefined && d.longitude !== undefined),
+    { message: 'Both latitude and longitude must be provided together.' },
+  );
+
+export const VerifyGpsLocationSchema = z.object({
+  qrToken: z.string().min(4).max(128),
+  latitude: z.number().finite().min(-90).max(90),
+  longitude: z.number().finite().min(-180).max(180),
 });
