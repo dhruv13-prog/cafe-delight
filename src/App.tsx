@@ -23,8 +23,8 @@ import { OwnerSettingsPage } from './pages/owner/OwnerSettingsPage';
 
 export function App() {
   return (
-    <TadkaStoreProvider>
-      <BrowserRouter>
+    <BrowserRouter>
+      <TadkaStoreProvider>
         <Routes>
           <Route path="/" element={<LandingPage />} />
 
@@ -53,8 +53,8 @@ export function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         <ToastContainer />
-      </BrowserRouter>
-    </TadkaStoreProvider>
+      </TadkaStoreProvider>
+    </BrowserRouter>
   );
 }
 

@@ -15,29 +15,37 @@ import type {
   WaiterCall,
 } from '../types/domain';
 import { generateSecureTableToken } from '../utils/qrTokens';
-import { supabaseClient } from './supabaseClient';
+import {
+  getSupabaseClientForPortal,
+  type StaffPortal,
+  type SupabasePortal,
+} from './supabaseClient';
+import type { SupabaseClient } from '@supabase/supabase-js';
 
-function requireClient() {
-  if (!supabaseClient) {
+function requireClient(portal: SupabasePortal = 'public'): SupabaseClient {
+  const client = getSupabaseClientForPortal(portal);
+  if (!client) {
     throw new Error('Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.');
   }
-  return supabaseClient;
+  return client;
 }
 
 export function broadcastRealtime(
   topic: string,
   event: string,
   payload: Record<string, unknown> = {},
+  portal: SupabasePortal = 'public',
 ) {
-  if (!supabaseClient) return;
-  const ch = supabaseClient.channel(topic);
+  const client = getSupabaseClientForPortal(portal);
+  if (!client) return;
+  const ch = client.channel(topic);
   ch.subscribe((status) => {
     if (status === 'SUBSCRIBED') {
       void ch
         .send({ type: 'broadcast', event, payload })
         .finally(() => {
           window.setTimeout(() => {
-            void supabaseClient?.removeChannel(ch);
+            void client.removeChannel(ch);
           }, 250);
         });
     }
@@ -120,8 +128,8 @@ function normalizeLoginEmail(idOrEmail: string): string {
 }
 
 export const directAuth = {
-  async login(idOrEmail: string, password: string, portal: 'owner' | 'manager'): Promise<AuthUser> {
-    const sb = requireClient();
+  async login(idOrEmail: string, password: string, portal: StaffPortal): Promise<AuthUser> {
+    const sb = requireClient(portal);
     const normalizedEmail = normalizeLoginEmail(idOrEmail);
     const { data, error } = await sb.auth.signInWithPassword({
       email: normalizedEmail,
@@ -133,25 +141,29 @@ export const directAuth = {
 
     let user: AuthUser;
     try {
-      user = await directAuth.resolveStaffProfile(data.user.id, data.user.email ?? '');
+      user = await directAuth.resolveStaffProfile(data.user.id, data.user.email ?? '', portal);
     } catch (err) {
-      await sb.auth.signOut().catch(() => {});
+      await sb.auth.signOut({ scope: 'local' }).catch(() => {});
       throw err;
     }
 
     if (portal === 'owner' && user.role !== 'owner') {
-      await sb.auth.signOut().catch(() => {});
+      await sb.auth.signOut({ scope: 'local' }).catch(() => {});
       throw new Error('Manager accounts cannot access Owner Console. Use Kitchen / Manager Login.');
     }
     if (portal === 'manager' && user.role !== 'manager') {
-      await sb.auth.signOut().catch(() => {});
+      await sb.auth.signOut({ scope: 'local' }).catch(() => {});
       throw new Error('Owner accounts cannot access the Kitchen Manager portal. Use Owner Console Login.');
     }
     return user;
   },
 
-  async resolveStaffProfile(userId: string, fallbackEmail: string): Promise<AuthUser> {
-    const sb = requireClient();
+  async resolveStaffProfile(
+    userId: string,
+    fallbackEmail: string,
+    portal: StaffPortal,
+  ): Promise<AuthUser> {
+    const sb = requireClient(portal);
     const { data: memberships, error } = await sb
       .from('restaurant_staff')
       .select('role, is_active, restaurant_id, restaurants!inner(id, slug, name, is_active)')
@@ -199,26 +211,35 @@ export const directAuth = {
     };
   },
 
-  async getCurrentSessionUser(): Promise<AuthUser | null> {
-    const sb = requireClient();
+  async getCurrentSessionUser(portal: StaffPortal): Promise<AuthUser | null> {
+    const sb = requireClient(portal);
     const { data: sessionData } = await sb.auth.getSession();
     if (!sessionData.session) return null;
 
     const { data, error } = await sb.auth.getUser();
     if (error || !data.user) {
-      await sb.auth.signOut().catch(() => {});
+      await sb.auth.signOut({ scope: 'local' }).catch(() => {});
       return null;
     }
     try {
-      return await directAuth.resolveStaffProfile(data.user.id, data.user.email ?? '');
+      const resolved = await directAuth.resolveStaffProfile(
+        data.user.id,
+        data.user.email ?? '',
+        portal,
+      );
+      if (resolved.role !== portal) {
+        await sb.auth.signOut({ scope: 'local' }).catch(() => {});
+        return null;
+      }
+      return resolved;
     } catch {
       return null;
     }
   },
 
-  async logout() {
-    const sb = requireClient();
-    await sb.auth.signOut();
+  async logout(portal: StaffPortal) {
+    const sb = requireClient(portal);
+    await sb.auth.signOut({ scope: 'local' });
   },
 };
 
@@ -292,7 +313,7 @@ export const directPublic = {
 
 export const directStaff = {
   async loadWorkspace(user: AuthUser) {
-    const sb = requireClient();
+    const sb = requireClient(user.role);
     const rid = user.restaurantId;
 
     const [restRes, setRes, catRes, menuRes, tblRes, ordRes, wcRes, staffRes] = await Promise.all([
@@ -449,7 +470,7 @@ export const directStaff = {
     status: OrderStatus,
     note?: string,
   ): Promise<Order> {
-    const sb = requireClient();
+    const sb = requireClient(user.role);
     const { error } = await sb.rpc('transition_order_status', {
       p_restaurant_id: user.restaurantId,
       p_order_id: orderId,
@@ -467,18 +488,23 @@ export const directStaff = {
       .single();
     if (fetchErr || !updated) throw new Error('Order updated but could not reload.');
     const mapped = mapSupabaseOrderRow(updated as unknown as Record<string, unknown>, user.restaurantSlug);
-    broadcastRealtime(`restaurant:${user.restaurantId}`, 'order:updated', { order: mapped });
+    broadcastRealtime(`restaurant:${user.restaurantId}`, 'order:updated', { order: mapped }, user.role);
     if (updated.qr_session_id) {
-      broadcastRealtime(`qr-table:${String(updated.qr_session_id)}`, 'order:updated', {
-        orderId: mapped.id,
-        status: mapped.status,
-      });
+      broadcastRealtime(
+        `qr-table:${String(updated.qr_session_id)}`,
+        'order:updated',
+        {
+          orderId: mapped.id,
+          status: mapped.status,
+        },
+        user.role,
+      );
     }
     return mapped;
   },
 
   async toggleItemPrepared(user: AuthUser, orderId: string, itemId: string, current: boolean) {
-    const sb = requireClient();
+    const sb = requireClient(user.role);
     const { error } = await sb
       .from('order_items')
       .update({ is_prepared: !current })
@@ -486,40 +512,55 @@ export const directStaff = {
       .eq('order_id', orderId)
       .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error(error.message);
-    broadcastRealtime(`restaurant:${user.restaurantId}`, 'order:item_updated', {
-      orderId,
-      itemId,
-      isPrepared: !current,
-    });
+    broadcastRealtime(
+      `restaurant:${user.restaurantId}`,
+      'order:item_updated',
+      {
+        orderId,
+        itemId,
+        isPrepared: !current,
+      },
+      user.role,
+    );
     return !current;
   },
 
   async updateOrderPriority(user: AuthUser, orderId: string, priority: OrderPriority) {
-    const sb = requireClient();
+    const sb = requireClient(user.role);
     const { error } = await sb
       .from('orders')
       .update({ priority })
       .eq('id', orderId)
       .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error(error.message);
-    broadcastRealtime(`restaurant:${user.restaurantId}`, 'order:priority_updated', {
-      id: orderId,
-      priority,
-    });
+    broadcastRealtime(
+      `restaurant:${user.restaurantId}`,
+      'order:priority_updated',
+      {
+        id: orderId,
+        priority,
+      },
+      user.role,
+    );
   },
 
   async updateOrderEta(user: AuthUser, orderId: string, estimatedMinutes: number) {
-    const sb = requireClient();
+    const sb = requireClient(user.role);
     const { error } = await sb
       .from('orders')
       .update({ estimated_minutes: estimatedMinutes })
       .eq('id', orderId)
       .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error(error.message);
-    broadcastRealtime(`restaurant:${user.restaurantId}`, 'order:eta_updated', {
-      id: orderId,
-      estimatedMinutes,
-    });
+    broadcastRealtime(
+      `restaurant:${user.restaurantId}`,
+      'order:eta_updated',
+      {
+        id: orderId,
+        estimatedMinutes,
+      },
+      user.role,
+    );
   },
 
   async updateWaiterRequest(
@@ -527,7 +568,7 @@ export const directStaff = {
     id: string,
     status: 'pending' | 'acknowledged' | 'resolved',
   ) {
-    const sb = requireClient();
+    const sb = requireClient(user.role);
     const patch: Record<string, unknown> = { status };
     if (status === 'acknowledged') patch.acknowledged_by = user.userId;
     if (status === 'resolved') patch.resolved_by = user.userId;
@@ -537,11 +578,16 @@ export const directStaff = {
       .eq('id', id)
       .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error(error.message);
-    broadcastRealtime(`restaurant:${user.restaurantId}`, 'waiter:updated', { id, status });
+    broadcastRealtime(`restaurant:${user.restaurantId}`, 'waiter:updated', { id, status }, user.role);
   },
 
-  async toggleAvailability(menuItemId: string, available: boolean, restaurantId?: string) {
-    const sb = requireClient();
+  async toggleAvailability(
+    menuItemId: string,
+    available: boolean,
+    restaurantId?: string,
+    portal: StaffPortal = 'owner',
+  ) {
+    const sb = requireClient(portal);
     let query = sb
       .from('menu_items')
       .update({ is_available: available })
@@ -551,11 +597,11 @@ export const directStaff = {
     }
     const { error } = await query;
     if (error) throw new Error(error.message);
-    if (restaurantId) broadcastRealtime(`restaurant:${restaurantId}`, 'menu:updated');
+    if (restaurantId) broadcastRealtime(`restaurant:${restaurantId}`, 'menu:updated', {}, portal);
   },
 
   async updateOrderPayment(user: AuthUser, orderId: string, paymentStatus: PaymentStatus) {
-    const sb = requireClient();
+    const sb = requireClient(user.role);
     const { error } = await sb
       .from('orders')
       .update({ payment_status: paymentStatus })
@@ -570,14 +616,19 @@ export const directStaff = {
       })
       .eq('order_id', orderId)
       .eq('restaurant_id', user.restaurantId);
-    broadcastRealtime(`restaurant:${user.restaurantId}`, 'order:payment_updated', {
-      id: orderId,
-      paymentStatus,
-    });
+    broadcastRealtime(
+      `restaurant:${user.restaurantId}`,
+      'order:payment_updated',
+      {
+        id: orderId,
+        paymentStatus,
+      },
+      user.role,
+    );
   },
 
   async uploadMenuImage(user: AuthUser, file: File): Promise<string> {
-    const sb = requireClient();
+    const sb = requireClient(user.role);
     const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg';
     const path = `${user.restaurantId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
     const { error } = await sb.storage.from('menu-images').upload(path, file);
@@ -587,7 +638,7 @@ export const directStaff = {
   },
 
   async createMenuItem(user: AuthUser, item: Omit<MenuItem, 'id'>): Promise<MenuItem> {
-    const sb = requireClient();
+    const sb = requireClient(user.role);
     const { data: cat } = await sb
       .from('menu_categories')
       .select('id')
@@ -629,12 +680,12 @@ export const directStaff = {
       .single();
 
     if (error) throw new Error(error.message);
-    broadcastRealtime(`restaurant:${user.restaurantId}`, 'menu:updated');
+    broadcastRealtime(`restaurant:${user.restaurantId}`, 'menu:updated', {}, user.role);
     return { ...item, id: data.id };
   },
 
   async updateMenuItem(user: AuthUser, id: string, patch: Partial<MenuItem>) {
-    const sb = requireClient();
+    const sb = requireClient(user.role);
     const dbPatch: Record<string, unknown> = {};
     if (patch.name !== undefined) dbPatch.name = patch.name;
     if (patch.description !== undefined) dbPatch.description = patch.description;
@@ -642,9 +693,12 @@ export const directStaff = {
     if (patch.image !== undefined) dbPatch.image_url = patch.image;
     if (patch.isBestseller !== undefined) dbPatch.is_bestseller = patch.isBestseller;
     if (patch.isRecommended !== undefined) dbPatch.is_recommended = patch.isRecommended;
+    if (patch.isSpecialOffer !== undefined) dbPatch.is_special_offer = patch.isSpecialOffer;
+    if (patch.offerLabel !== undefined) dbPatch.offer_label = patch.offerLabel ?? null;
     if (patch.isVeg !== undefined) dbPatch.is_veg = patch.isVeg;
     if (patch.prepTimeMinutes !== undefined) dbPatch.prep_time_minutes = patch.prepTimeMinutes;
     if (patch.available !== undefined) dbPatch.is_available = patch.available;
+    if (patch.calories !== undefined) dbPatch.calories = patch.calories ?? null;
     if (patch.customizations !== undefined) dbPatch.customizations = patch.customizations;
     if (patch.category !== undefined) {
       const { data: cat } = await sb
@@ -653,22 +707,41 @@ export const directStaff = {
         .eq('restaurant_id', user.restaurantId)
         .eq('name', patch.category)
         .maybeSingle();
-      if (cat?.id) dbPatch.category_id = cat.id;
+      if (cat?.id) {
+        dbPatch.category_id = cat.id;
+      } else {
+        const { data: newCat, error: catErr } = await sb
+          .from('menu_categories')
+          .insert({ restaurant_id: user.restaurantId, name: patch.category, sort_order: 99 })
+          .select('id')
+          .single();
+        if (catErr) throw new Error(catErr.message);
+        dbPatch.category_id = newCat.id;
+      }
     }
 
-    const { error } = await sb.from('menu_items').update(dbPatch).eq('id', id);
+    const { error } = await sb
+      .from('menu_items')
+      .update(dbPatch)
+      .eq('id', id)
+      .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error(error.message);
-    broadcastRealtime(`restaurant:${user.restaurantId}`, 'menu:updated');
+    broadcastRealtime(`restaurant:${user.restaurantId}`, 'menu:updated', {}, user.role);
   },
 
-  async deleteMenuItem(id: string) {
-    const sb = requireClient();
-    const { error } = await sb.from('menu_items').delete().eq('id', id);
+  async deleteMenuItem(user: AuthUser, id: string) {
+    const sb = requireClient(user.role);
+    const { error } = await sb
+      .from('menu_items')
+      .delete()
+      .eq('id', id)
+      .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error(error.message);
+    broadcastRealtime(`restaurant:${user.restaurantId}`, 'menu:updated', {}, user.role);
   },
 
   async createCategory(user: AuthUser, name: string, sortOrder: number): Promise<MenuCategoryRecord> {
-    const sb = requireClient();
+    const sb = requireClient(user.role);
     const { data, error } = await sb
       .from('menu_categories')
       .insert({ restaurant_id: user.restaurantId, name, sort_order: sortOrder })
@@ -678,9 +751,13 @@ export const directStaff = {
     return { id: data.id, name: data.name, sortOrder: data.sort_order, isActive: data.is_active };
   },
 
-  async deleteCategory(id: string) {
-    const sb = requireClient();
-    const { error } = await sb.from('menu_categories').delete().eq('id', id);
+  async deleteCategory(user: AuthUser, id: string) {
+    const sb = requireClient(user.role);
+    const { error } = await sb
+      .from('menu_categories')
+      .delete()
+      .eq('id', id)
+      .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error('Category cannot be deleted while items belong to it.');
   },
 
@@ -688,7 +765,7 @@ export const directStaff = {
     user: AuthUser,
     table: Omit<TableInfo, 'id' | 'token' | 'restaurantId' | 'qrGeneratedAt'>,
   ): Promise<TableInfo> {
-    const sb = requireClient();
+    const sb = requireClient(user.role);
     const { data: tRow, error: tErr } = await sb
       .from('tables')
       .insert({
@@ -702,7 +779,12 @@ export const directStaff = {
       })
       .select('*')
       .single();
-    if (tErr) throw new Error(tErr.message);
+    if (tErr) {
+      if (tErr.code === '23505') {
+        throw new Error(`Table #${table.number} already exists. Please choose another table number.`);
+      }
+      throw new Error(tErr.message);
+    }
 
     const token = generateSecureTableToken(user.restaurantSlug, table.number);
     const { data: qRow, error: qErr } = await sb
@@ -716,7 +798,10 @@ export const directStaff = {
       })
       .select('*')
       .single();
-    if (qErr) throw new Error(qErr.message);
+    if (qErr) {
+      await sb.from('tables').delete().eq('id', tRow.id);
+      throw new Error(qErr.message);
+    }
 
     return {
       ...table,
@@ -727,8 +812,8 @@ export const directStaff = {
     };
   },
 
-  async updateTable(id: string, patch: Partial<TableInfo>) {
-    const sb = requireClient();
+  async updateTable(user: AuthUser, id: string, patch: Partial<TableInfo>) {
+    const sb = requireClient(user.role);
     const dbPatch: Record<string, unknown> = {};
     if (patch.number !== undefined) dbPatch.table_number = patch.number;
     if (patch.label !== undefined) dbPatch.label = patch.label;
@@ -736,18 +821,26 @@ export const directStaff = {
     if (patch.zone !== undefined) dbPatch.zone = patch.zone;
     if (patch.status !== undefined) dbPatch.occupancy_status = patch.status;
     if (patch.isActive !== undefined) dbPatch.is_active = patch.isActive;
-    const { error } = await sb.from('tables').update(dbPatch).eq('id', id);
+    const { error } = await sb
+      .from('tables')
+      .update(dbPatch)
+      .eq('id', id)
+      .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error(error.message);
   },
 
-  async deleteTable(id: string) {
-    const sb = requireClient();
-    const { error } = await sb.from('tables').delete().eq('id', id);
+  async deleteTable(user: AuthUser, id: string) {
+    const sb = requireClient(user.role);
+    const { error } = await sb
+      .from('tables')
+      .delete()
+      .eq('id', id)
+      .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error('Cannot delete a table with existing orders.');
   },
 
   async regenerateQr(user: AuthUser, tableId: string, tableNumber: number) {
-    const sb = requireClient();
+    const sb = requireClient(user.role);
     await sb
       .from('qr_sessions')
       .update({ is_active: false, revoked_at: new Date().toISOString() })
@@ -771,7 +864,7 @@ export const directStaff = {
   },
 
   async updateSettings(user: AuthUser, patch: Partial<RestaurantSettings>) {
-    const sb = requireClient();
+    const sb = requireClient(user.role);
     const rPatch: Record<string, unknown> = {};
     if (patch.name !== undefined) rPatch.name = patch.name;
     if (patch.brandSubtitle !== undefined) rPatch.brand_subtitle = patch.brandSubtitle;
@@ -799,6 +892,33 @@ export const directStaff = {
         .eq('restaurant_id', user.restaurantId);
       if (error) throw new Error(error.message);
     }
+  },
+
+  async updateStaffMember(
+    user: AuthUser,
+    id: string,
+    patch: { role?: 'manager' | 'owner'; isActive?: boolean },
+  ) {
+    const sb = requireClient(user.role);
+    const dbPatch: Record<string, unknown> = {};
+    if (patch.role !== undefined) dbPatch.role = patch.role;
+    if (patch.isActive !== undefined) dbPatch.is_active = patch.isActive;
+    const { error } = await sb
+      .from('restaurant_staff')
+      .update(dbPatch)
+      .eq('id', id)
+      .eq('restaurant_id', user.restaurantId);
+    if (error) throw new Error(error.message);
+  },
+
+  async deleteStaffMember(user: AuthUser, id: string) {
+    const sb = requireClient(user.role);
+    const { error } = await sb
+      .from('restaurant_staff')
+      .delete()
+      .eq('id', id)
+      .eq('restaurant_id', user.restaurantId);
+    if (error) throw new Error(error.message);
   },
 
   computeAnalyticsFromOrders(

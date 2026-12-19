@@ -1,4 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   ApiRequestError,
   authApi,
@@ -10,7 +11,11 @@ import {
   saveStoredSession,
   setAuthExpiredListener,
 } from '../services/apiClient';
-import { isSupabaseConfigured, supabaseClient } from '../services/supabaseClient';
+import {
+  getPortalFromPathname,
+  getSupabaseClientForPortal,
+  isSupabaseConfigured,
+} from '../services/supabaseClient';
 import { broadcastRealtime, directAuth, directPublic, directStaff } from '../services/supabaseDirect';
 import type {
   AuthUser,
@@ -180,16 +185,25 @@ function loadCarts(): Record<string, CartItem[]> {
 }
 
 export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const location = useLocation();
+  const activePortal = getPortalFromPathname(location.pathname);
+
   const [db, setDb] = useState<TadkaDatabase>(() => createEmptyDatabase());
 
   const [cartsByTable, setCartsByTable] = useState<Record<string, CartItem[]>>(() => loadCarts());
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [isAuthHydrating, setIsAuthHydrating] = useState<boolean>(() => {
-    if (useDirectSupabase) return true;
+    if (useDirectSupabase) {
+      return getPortalFromPathname(window.location.pathname) !== 'public';
+    }
     if (isBackendConfigured && Boolean(loadStoredSession())) return true;
     return false;
   });
   const [isStaffHydrating, setIsStaffHydrating] = useState(false);
+  const currentUserRef = useRef<AuthUser | null>(db.auth.currentUser);
+  useEffect(() => {
+    currentUserRef.current = db.auth.currentUser;
+  }, [db.auth.currentUser]);
 
   const pushToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -318,20 +332,37 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return () => setAuthExpiredListener(null);
   }, []);
 
-  // Rehydrate staff session once on initial mount if stored
+  // Rehydrate portal-isolated Supabase session when entering /owner or /kitchen
   useEffect(() => {
-    if (!isLiveCloud) {
+    if (!useDirectSupabase) return;
+
+    if (activePortal === 'public') {
+      setIsAuthHydrating(false);
+      return;
+    }
+
+    const portalClient = getSupabaseClientForPortal(activePortal);
+    if (!portalClient) {
       setIsAuthHydrating(false);
       return;
     }
 
     let cancelled = false;
+    const alreadyAuthenticatedForPortal = currentUserRef.current?.role === activePortal;
 
-    if (useDirectSupabase) {
+    if (!alreadyAuthenticatedForPortal) {
+      setIsAuthHydrating(true);
       void (async () => {
         try {
-          const user = await directAuth.getCurrentSessionUser();
-          if (!user || cancelled) return;
+          const user = await directAuth.getCurrentSessionUser(activePortal);
+          if (cancelled) return;
+          if (!user) {
+            setDb((prev) => ({
+              ...prev,
+              auth: { ownerAuthenticated: false, kitchenAuthenticated: false, currentUser: null },
+            }));
+            return;
+          }
           const workspace = await directStaff.loadWorkspace(user);
           if (cancelled) return;
           setDb((prev) => ({
@@ -354,21 +385,65 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           if (!cancelled) setIsAuthHydrating(false);
         }
       })();
-
-      const authSub = supabaseClient?.auth.onAuthStateChange((event) => {
-        if (event === 'SIGNED_OUT') {
-          setDb((prev) => ({
-            ...prev,
-            auth: { ownerAuthenticated: false, kitchenAuthenticated: false, currentUser: null },
-          }));
-        }
-      });
-
-      return () => {
-        cancelled = true;
-        authSub?.data.subscription.unsubscribe();
-      };
+    } else {
+      setIsAuthHydrating(false);
     }
+
+    const authSub = portalClient.auth.onAuthStateChange((event, session) => {
+      if (cancelled) return;
+      if (event === 'SIGNED_OUT') {
+        setDb((prev) => ({
+          ...prev,
+          auth: { ownerAuthenticated: false, kitchenAuthenticated: false, currentUser: null },
+        }));
+        return;
+      }
+
+      if (
+        (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') &&
+        session?.user &&
+        session.user.id !== currentUserRef.current?.userId
+      ) {
+        void (async () => {
+          try {
+            const user = await directAuth.resolveStaffProfile(
+              session.user.id,
+              session.user.email ?? '',
+              activePortal,
+            );
+            if (cancelled || user.role !== activePortal) return;
+            const workspace = await directStaff.loadWorkspace(user);
+            if (cancelled) return;
+            setDb((prev) => ({
+              ...prev,
+              ...workspace,
+              auth: {
+                ownerAuthenticated: user.role === 'owner',
+                kitchenAuthenticated: user.role === 'manager',
+                currentUser: user,
+              },
+            }));
+          } catch {
+            // ignore transient sync error
+          }
+        })();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      authSub.data.subscription.unsubscribe();
+    };
+  }, [activePortal]);
+
+  // Rehydrate Express API staff session once on initial mount if stored
+  useEffect(() => {
+    if (!isLiveCloud || useDirectSupabase) {
+      if (!isLiveCloud) setIsAuthHydrating(false);
+      return;
+    }
+
+    let cancelled = false;
 
     const stored = loadStoredSession();
     if (!stored) {
@@ -446,7 +521,11 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
     }, 8000);
 
-    if (!supabaseClient || !restaurantUuid) {
+    const staffClient = db.auth.currentUser?.role
+      ? getSupabaseClientForPortal(db.auth.currentUser.role)
+      : getSupabaseClientForPortal('public');
+
+    if (!staffClient || !restaurantUuid) {
       return () => {
         window.clearInterval(pollInterval);
         window.removeEventListener('online', refreshCurrentStaff);
@@ -454,7 +533,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       };
     }
 
-    const channel = supabaseClient
+    const channel = staffClient
       .channel(`restaurant:${restaurantUuid}`)
       .on('broadcast', { event: 'order:created' }, ({ payload }) => {
         const incoming = (payload as { order?: Order })?.order;
@@ -588,10 +667,11 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       window.clearInterval(pollInterval);
       window.removeEventListener('online', refreshCurrentStaff);
       document.removeEventListener('visibilitychange', onVisibilityOrOnline);
-      void supabaseClient?.removeChannel(channel);
+      void staffClient?.removeChannel(channel);
     };
   }, [
     db.auth.currentUser?.restaurantId,
+    db.auth.currentUser?.role,
     db.auth.kitchenAuthenticated,
     db.auth.ownerAuthenticated,
     db.settings.restaurantUuid,
@@ -1284,8 +1364,8 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         if (isBackendConfigured) {
           await ownerApi.deleteMenuItem(id);
-        } else if (useDirectSupabase) {
-          await directStaff.deleteMenuItem(id);
+        } else if (useDirectSupabase && db.auth.currentUser) {
+          await directStaff.deleteMenuItem(db.auth.currentUser, id);
         }
         setDb((prev) => ({
           ...prev,
@@ -1318,7 +1398,12 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         if (isBackendConfigured) {
           await managerApi.toggleAvailability(id, nextAvail);
         } else if (useDirectSupabase && db.auth.currentUser) {
-          await directStaff.toggleAvailability(id, nextAvail, db.auth.currentUser.restaurantId);
+          await directStaff.toggleAvailability(
+            id,
+            nextAvail,
+            db.auth.currentUser.restaurantId,
+            db.auth.currentUser.role,
+          );
         }
         setDb((prev) => ({
           ...prev,
@@ -1394,8 +1479,8 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         if (isBackendConfigured) {
           await ownerApi.deleteCategory(id);
-        } else if (useDirectSupabase) {
-          await directStaff.deleteCategory(id);
+        } else if (useDirectSupabase && db.auth.currentUser) {
+          await directStaff.deleteCategory(db.auth.currentUser, id);
         }
         setDb((prev) => ({
           ...prev,
@@ -1473,8 +1558,8 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         if (isBackendConfigured) {
           await ownerApi.updateTable(id, patch);
-        } else if (useDirectSupabase) {
-          await directStaff.updateTable(id, patch);
+        } else if (useDirectSupabase && db.auth.currentUser) {
+          await directStaff.updateTable(db.auth.currentUser, id, patch);
         }
         setDb((prev) => ({
           ...prev,
@@ -1503,8 +1588,8 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         if (isBackendConfigured) {
           await ownerApi.deleteTable(id);
-        } else if (useDirectSupabase) {
-          await directStaff.deleteTable(id);
+        } else if (useDirectSupabase && db.auth.currentUser) {
+          await directStaff.deleteTable(db.auth.currentUser, id);
         }
         setDb((prev) => ({
           ...prev,
@@ -1658,8 +1743,8 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         if (isBackendConfigured) {
           await ownerApi.updateTable(id, { isActive: nextActive });
-        } else if (useDirectSupabase) {
-          await directStaff.updateTable(id, { isActive: nextActive });
+        } else if (useDirectSupabase && db.auth.currentUser) {
+          await directStaff.updateTable(db.auth.currentUser, id, { isActive: nextActive });
         }
         setDb((prev) => ({
           ...prev,
@@ -1771,18 +1856,8 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         if (isBackendConfigured) {
           await ownerApi.updateStaff(id, patch);
-        } else if (useDirectSupabase && db.auth.currentUser && supabaseClient) {
-          const dbPatch: Record<string, unknown> = {};
-          if (patch.role !== undefined) dbPatch.role = patch.role;
-          if (patch.isActive !== undefined) dbPatch.is_active = patch.isActive;
-          const { error } = await supabaseClient
-            .from('restaurant_staff')
-            .update(dbPatch)
-            .eq('id', id)
-            .eq('restaurant_id', db.auth.currentUser.restaurantId);
-          if (error) {
-            throw new Error(error.message);
-          }
+        } else if (useDirectSupabase && db.auth.currentUser) {
+          await directStaff.updateStaffMember(db.auth.currentUser, id, patch);
         }
         setDb((prev) => ({
           ...prev,
@@ -1809,15 +1884,8 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       try {
         if (isBackendConfigured) {
           await ownerApi.deleteStaff(id);
-        } else if (useDirectSupabase && db.auth.currentUser && supabaseClient) {
-          const { error } = await supabaseClient
-            .from('restaurant_staff')
-            .delete()
-            .eq('id', id)
-            .eq('restaurant_id', db.auth.currentUser.restaurantId);
-          if (error) {
-            throw new Error(error.message);
-          }
+        } else if (useDirectSupabase && db.auth.currentUser) {
+          await directStaff.deleteStaffMember(db.auth.currentUser, id);
         }
         setDb((prev) => ({
           ...prev,
@@ -1895,7 +1963,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           });
           return { ok: true };
         } catch (err) {
-          await directAuth.logout().catch(() => {});
+          await directAuth.logout('owner').catch(() => {});
           return {
             ok: false,
             error: err instanceof Error ? err.message : 'Invalid owner credentials.',
@@ -1916,7 +1984,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       await authApi.logout().catch(() => {});
       saveStoredSession(null);
     } else if (useDirectSupabase) {
-      await directAuth.logout().catch(() => {});
+      await directAuth.logout('owner').catch(() => {});
     }
     setDb((prev) => ({
       ...prev,
@@ -1984,7 +2052,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           });
           return { ok: true };
         } catch (err) {
-          await directAuth.logout().catch(() => {});
+          await directAuth.logout('manager').catch(() => {});
           return {
             ok: false,
             error: err instanceof Error ? err.message : 'Invalid kitchen credentials.',
@@ -2005,7 +2073,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       await authApi.logout().catch(() => {});
       saveStoredSession(null);
     } else if (useDirectSupabase) {
-      await directAuth.logout().catch(() => {});
+      await directAuth.logout('manager').catch(() => {});
     }
     setDb((prev) => ({
       ...prev,
