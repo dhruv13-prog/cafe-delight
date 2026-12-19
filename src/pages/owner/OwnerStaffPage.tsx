@@ -1,3 +1,6 @@
+
+
+
 import React, { useState } from 'react';
 import { Plus, Shield, Trash2, UserCheck, UserX } from 'lucide-react';
 import { useTadkaStore } from '../../context/TadkaStoreContext';
@@ -10,6 +13,7 @@ export const OwnerStaffPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<'manager' | 'owner'>('manager');
   const [submitting, setSubmitting] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const staffList = db.staff ?? [];
 
@@ -166,10 +170,30 @@ export const OwnerStaffPage: React.FC = () => {
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-forest-800">
                           <Shield className="h-3.5 w-3.5" /> Current User
                         </span>
+                      ) : confirmDeleteId === member.id ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteId(null);
+                              void deleteStaffMember(member.id);
+                            }}
+                            className="rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-rose-700"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="rounded-lg border border-stone-200 px-2 py-1 text-xs font-semibold text-stone-600 hover:bg-stone-100"
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       ) : (
                         <button
                           type="button"
-                          onClick={() => void deleteStaffMember(member.id)}
+                          onClick={() => setConfirmDeleteId(member.id)}
                           className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" /> Remove

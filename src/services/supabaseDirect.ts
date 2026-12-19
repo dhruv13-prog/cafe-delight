@@ -16,6 +16,7 @@ import type {
 } from '../types/domain';
 import { generateSecureTableToken } from '../utils/qrTokens';
 import {
+  createEphemeralSupabaseClient,
   getSupabaseClientForPortal,
   type StaffPortal,
   type SupabasePortal,
@@ -292,6 +293,8 @@ export const directPublic = {
       status: OrderStatus;
       total: number;
       deduplicated: boolean;
+      restaurantUuid?: string;
+      order?: Order;
     };
   },
 
@@ -299,7 +302,7 @@ export const directPublic = {
     token: string,
     requestType: 'waiter' | 'bill' | 'water' | 'cutlery' | 'other',
     reason: string,
-  ): Promise<WaiterCall> {
+  ): Promise<WaiterCall & { restaurantUuid?: string }> {
     const sb = requireClient();
     const { data, error } = await sb.rpc('create_qr_waiter_request', {
       p_token: token,
@@ -307,7 +310,7 @@ export const directPublic = {
       p_reason: reason,
     });
     if (error) throw new Error(error.message);
-    return data as WaiterCall;
+    return data as WaiterCall & { restaurantUuid?: string };
   },
 };
 
@@ -892,6 +895,184 @@ export const directStaff = {
         .eq('restaurant_id', user.restaurantId);
       if (error) throw new Error(error.message);
     }
+  },
+
+  async loadLiveQueue(user: AuthUser) {
+    const sb = requireClient(user.role);
+    const rid = user.restaurantId;
+
+    const [tblRes, ordRes, wcRes] = await Promise.all([
+      sb
+        .from('tables')
+        .select('*, qr_sessions(id, token, is_active, created_at)')
+        .eq('restaurant_id', rid)
+        .order('table_number', { ascending: true }),
+      sb
+        .from('orders')
+        .select(ORDER_SELECT)
+        .eq('restaurant_id', rid)
+        .order('created_at', { ascending: false })
+        .limit(150),
+      sb
+        .from('waiter_requests')
+        .select('*, tables!inner(table_number), qr_sessions(token)')
+        .eq('restaurant_id', rid)
+        .order('created_at', { ascending: false })
+        .limit(60),
+    ]);
+
+    if (tblRes.error) throw tblRes.error;
+    if (ordRes.error) throw ordRes.error;
+    if (wcRes.error) throw wcRes.error;
+
+    const tables: TableInfo[] = (tblRes.data ?? []).map((row) => {
+      const t = row as unknown as {
+        id: string;
+        table_number: number;
+        label: string;
+        capacity: number;
+        zone: TableInfo['zone'];
+        occupancy_status: TableInfo['status'];
+        is_active: boolean;
+        qr_sessions: Array<{ token: string; is_active: boolean; created_at: string }>;
+      };
+      const activeQr = t.qr_sessions?.find((q) => q.is_active) ?? t.qr_sessions?.[0];
+      return {
+        id: t.id,
+        restaurantId: user.restaurantSlug,
+        number: t.table_number,
+        token: activeQr?.token ?? '',
+        label: t.label,
+        capacity: t.capacity,
+        zone: t.zone,
+        status: t.occupancy_status,
+        isActive: t.is_active,
+        qrGeneratedAt: activeQr?.created_at ?? new Date().toISOString(),
+      };
+    });
+
+    const orders: Order[] = (ordRes.data ?? []).map((row) =>
+      mapSupabaseOrderRow(row as unknown as Record<string, unknown>, user.restaurantSlug),
+    );
+
+    const waiterCalls: WaiterCall[] = (wcRes.data ?? []).map((row) => {
+      const w = row as unknown as {
+        id: string;
+        table_id: string;
+        request_type: WaiterCall['requestType'];
+        reason: string;
+        status: WaiterCall['status'];
+        created_at: string;
+        tables: { table_number: number };
+        qr_sessions: { token: string } | null;
+      };
+      return {
+        id: w.id,
+        tableId: w.table_id,
+        tableNumber: w.tables.table_number,
+        tableToken: w.qr_sessions?.token ?? '',
+        requestType: w.request_type,
+        reason: w.reason,
+        status: w.status,
+        createdAt: w.created_at,
+      };
+    });
+
+    return { tables, orders, waiterCalls };
+  },
+
+  async fetchOrderById(user: AuthUser, orderId: string): Promise<Order | null> {
+    const sb = requireClient(user.role);
+    const { data, error } = await sb
+      .from('orders')
+      .select(ORDER_SELECT)
+      .eq('id', orderId)
+      .eq('restaurant_id', user.restaurantId)
+      .maybeSingle();
+    if (error || !data) return null;
+    return mapSupabaseOrderRow(data as unknown as Record<string, unknown>, user.restaurantSlug);
+  },
+
+  async fetchWaiterCallById(user: AuthUser, callId: string): Promise<WaiterCall | null> {
+    const sb = requireClient(user.role);
+    const { data, error } = await sb
+      .from('waiter_requests')
+      .select('*, tables!inner(table_number), qr_sessions(token)')
+      .eq('id', callId)
+      .eq('restaurant_id', user.restaurantId)
+      .maybeSingle();
+    if (error || !data) return null;
+    const w = data as unknown as {
+      id: string;
+      table_id: string;
+      request_type: WaiterCall['requestType'];
+      reason: string;
+      status: WaiterCall['status'];
+      created_at: string;
+      tables: { table_number: number };
+      qr_sessions: { token: string } | null;
+    };
+    return {
+      id: w.id,
+      tableId: w.table_id,
+      tableNumber: w.tables.table_number,
+      tableToken: w.qr_sessions?.token ?? '',
+      requestType: w.request_type,
+      reason: w.reason,
+      status: w.status,
+      createdAt: w.created_at,
+    };
+  },
+
+  async createStaffMember(
+    user: AuthUser,
+    payload: { fullName: string; email: string; password: string; role: 'manager' | 'owner' },
+  ): Promise<StaffMember> {
+    const ownerSb = requireClient(user.role);
+    const ephemeralSb = createEphemeralSupabaseClient();
+    if (!ephemeralSb) {
+      throw new Error('Supabase is not configured.');
+    }
+
+    const email = payload.email.trim().toLowerCase();
+    const fullName = payload.fullName.trim();
+    let isExistingUser = false;
+
+    const { data: signUpData, error: signUpErr } = await ephemeralSb.auth.signUp({
+      email,
+      password: payload.password,
+      options: {
+        data: { full_name: fullName },
+      },
+    });
+
+    if (signUpErr) {
+      const msg = signUpErr.message.toLowerCase();
+      if (msg.includes('already') || msg.includes('registered') || msg.includes('exists')) {
+        isExistingUser = true;
+      } else {
+        throw new Error(signUpErr.message);
+      }
+    } else if (
+      signUpData.user &&
+      Array.isArray(signUpData.user.identities) &&
+      signUpData.user.identities.length === 0
+    ) {
+      // Supabase returns empty identities when email already exists and confirmation is on
+      isExistingUser = true;
+    }
+
+    const { data: staffData, error: rpcErr } = await ownerSb.rpc('owner_provision_staff_member', {
+      p_email: email,
+      p_full_name: fullName,
+      p_role: payload.role,
+      p_password: isExistingUser ? payload.password : null,
+    });
+
+    if (rpcErr) {
+      throw new Error(rpcErr.message);
+    }
+    return staffData as StaffMember;
   },
 
   async updateStaffMember(

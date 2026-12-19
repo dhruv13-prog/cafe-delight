@@ -204,6 +204,9 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   useEffect(() => {
     currentUserRef.current = db.auth.currentUser;
   }, [db.auth.currentUser]);
+  const liveQueueInFlightRef = useRef<Promise<void> | null>(null);
+  const notifiedOrderIdsRef = useRef<Set<string>>(new Set());
+  const notifiedWaiterIdsRef = useRef<Set<string>>(new Set());
 
   const pushToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -320,6 +323,43 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     },
     [db.auth.currentUser],
   );
+
+  const refreshLiveQueue = useCallback(async () => {
+    if (!isLiveCloud) return;
+    if (liveQueueInFlightRef.current) {
+      return liveQueueInFlightRef.current;
+    }
+
+    const activeUser = currentUserRef.current;
+    const task = (async () => {
+      try {
+        if (isBackendConfigured) {
+          if (activeUser?.role === 'owner') {
+            await refreshOwnerWorkspace(activeUser);
+          } else if (activeUser) {
+            await refreshManagerWorkspace(activeUser);
+          }
+          return;
+        }
+        if (useDirectSupabase && activeUser) {
+          const queue = await directStaff.loadLiveQueue(activeUser);
+          setDb((prev) => ({
+            ...prev,
+            tables: queue.tables,
+            orders: queue.orders,
+            waiterCalls: queue.waiterCalls,
+          }));
+        }
+      } catch {
+        // ignore transient background refresh errors
+      } finally {
+        liveQueueInFlightRef.current = null;
+      }
+    })();
+
+    liveQueueInFlightRef.current = task;
+    return task;
+  }, [refreshManagerWorkspace, refreshOwnerWorkspace]);
 
   // Sync expired API sessions back to context state
   useEffect(() => {
@@ -497,27 +537,35 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const isStaff = db.auth.ownerAuthenticated || db.auth.kitchenAuthenticated;
     if (!isStaff) return;
 
-    const refreshCurrentStaff = () => {
-      if (db.auth.ownerAuthenticated) void refreshOwnerWorkspace();
-      else if (db.auth.kitchenAuthenticated) void refreshManagerWorkspace();
+    let refreshTimer: number | undefined;
+    const scheduleFullRefresh = () => {
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        if (db.auth.ownerAuthenticated) void refreshOwnerWorkspace();
+        else if (db.auth.kitchenAuthenticated) void refreshManagerWorkspace();
+      }, 250);
+    };
+
+    const refreshQueue = () => {
+      void refreshLiveQueue();
     };
 
     let realtimeSubscribed = false;
 
     const onVisibilityOrOnline = () => {
       if (document.visibilityState === 'visible') {
-        refreshCurrentStaff();
+        refreshQueue();
       }
     };
-    window.addEventListener('online', refreshCurrentStaff);
+    window.addEventListener('online', refreshQueue);
     document.addEventListener('visibilitychange', onVisibilityOrOnline);
 
-    // Controlled polling fallback (fast 8s when Realtime is unavailable, 20s safety sync when subscribed)
+    // Controlled polling fallback (fast 8s when Realtime is unavailable, 24s safety sync when subscribed)
     let pollTicks = 0;
     const pollInterval = window.setInterval(() => {
       pollTicks += 1;
       if (!realtimeSubscribed || pollTicks % 3 === 0) {
-        refreshCurrentStaff();
+        refreshQueue();
       }
     }, 8000);
 
@@ -527,31 +575,67 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     if (!staffClient || !restaurantUuid) {
       return () => {
+        if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
         window.clearInterval(pollInterval);
-        window.removeEventListener('online', refreshCurrentStaff);
+        window.removeEventListener('online', refreshQueue);
         document.removeEventListener('visibilitychange', onVisibilityOrOnline);
       };
     }
+
+    const handleIncomingOrder = (incoming: Order) => {
+      let shouldNotify = false;
+      setDb((prev) => {
+        const exists = prev.orders.some((o) => o.id === incoming.id);
+        if (!exists && incoming.status === 'new' && !notifiedOrderIdsRef.current.has(incoming.id)) {
+          notifiedOrderIdsRef.current.add(incoming.id);
+          shouldNotify = true;
+        }
+        return {
+          ...prev,
+          orders: exists
+            ? prev.orders.map((o) => (o.id === incoming.id ? incoming : o))
+            : [incoming, ...prev.orders],
+        };
+      });
+      if (shouldNotify) {
+        pushToast({
+          title: `New Order ${incoming.orderNumber} — Table ${String(incoming.tableNumber).padStart(2, '0')}`,
+          description: `${incoming.items.length} item(s) received`,
+          variant: 'warning',
+        });
+      }
+    };
+
+    const handleIncomingWaiterCall = (req: WaiterCall) => {
+      let shouldNotify = false;
+      setDb((prev) => {
+        const exists = prev.waiterCalls.some((w) => w.id === req.id);
+        if (!exists && req.status !== 'resolved' && !notifiedWaiterIdsRef.current.has(req.id)) {
+          notifiedWaiterIdsRef.current.add(req.id);
+          shouldNotify = true;
+        }
+        return {
+          ...prev,
+          waiterCalls: exists
+            ? prev.waiterCalls.map((w) => (w.id === req.id ? req : w))
+            : [req, ...prev.waiterCalls],
+        };
+      });
+      if (shouldNotify) {
+        pushToast({
+          title: `Table ${req.tableNumber} Request`,
+          description: req.reason,
+          variant: 'warning',
+        });
+      }
+    };
 
     const channel = staffClient
       .channel(`restaurant:${restaurantUuid}`)
       .on('broadcast', { event: 'order:created' }, ({ payload }) => {
         const incoming = (payload as { order?: Order })?.order;
         if (!incoming) return;
-        setDb((prev) => {
-          const exists = prev.orders.some((o) => o.id === incoming.id);
-          return {
-            ...prev,
-            orders: exists
-              ? prev.orders.map((o) => (o.id === incoming.id ? incoming : o))
-              : [incoming, ...prev.orders],
-          };
-        });
-        pushToast({
-          title: `New Order ${incoming.orderNumber} — Table ${String(incoming.tableNumber).padStart(2, '0')}`,
-          description: `${incoming.items.length} item(s) received`,
-          variant: 'warning',
-        });
+        handleIncomingOrder(incoming);
       })
       .on('broadcast', { event: 'order:updated' }, ({ payload }) => {
         const updated = (payload as { order?: Order })?.order;
@@ -609,17 +693,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       .on('broadcast', { event: 'waiter:created' }, ({ payload }) => {
         const req = (payload as { request?: WaiterCall })?.request;
         if (!req) return;
-        setDb((prev) => ({
-          ...prev,
-          waiterCalls: prev.waiterCalls.some((w) => w.id === req.id)
-            ? prev.waiterCalls
-            : [req, ...prev.waiterCalls],
-        }));
-        pushToast({
-          title: `Table ${req.tableNumber} Request`,
-          description: req.reason,
-          variant: 'warning',
-        });
+        handleIncomingWaiterCall(req);
       })
       .on('broadcast', { event: 'waiter:updated' }, ({ payload }) => {
         const p = payload as { id: string; status: WaiterCall['status'] };
@@ -630,42 +704,96 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           ),
         }));
       })
-      .on('broadcast', { event: 'menu:updated' }, refreshCurrentStaff)
+      .on('broadcast', { event: 'menu:updated' }, scheduleFullRefresh)
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'orders', filter: `restaurant_id=eq.${restaurantUuid}` },
-        refreshCurrentStaff,
+        { event: 'INSERT', schema: 'public', table: 'orders', filter: `restaurant_id=eq.${restaurantUuid}` },
+        (payload) => {
+          const activeUser = currentUserRef.current;
+          const rowId = (payload.new as { id?: string } | null)?.id;
+          if (useDirectSupabase && activeUser && rowId) {
+            void directStaff.fetchOrderById(activeUser, rowId).then((ord) => {
+              if (ord) handleIncomingOrder(ord);
+            });
+          } else {
+            refreshQueue();
+          }
+        },
       )
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'waiter_requests', filter: `restaurant_id=eq.${restaurantUuid}` },
-        refreshCurrentStaff,
+        { event: 'UPDATE', schema: 'public', table: 'orders', filter: `restaurant_id=eq.${restaurantUuid}` },
+        (payload) => {
+          const activeUser = currentUserRef.current;
+          const rowId = (payload.new as { id?: string } | null)?.id;
+          if (useDirectSupabase && activeUser && rowId) {
+            void directStaff.fetchOrderById(activeUser, rowId).then((ord) => {
+              if (!ord) return;
+              setDb((prev) => ({
+                ...prev,
+                orders: prev.orders.some((o) => o.id === ord.id)
+                  ? prev.orders.map((o) => (o.id === ord.id ? ord : o))
+                  : [ord, ...prev.orders],
+              }));
+            });
+          } else {
+            refreshQueue();
+          }
+        },
       )
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'order_items', filter: `restaurant_id=eq.${restaurantUuid}` },
-        refreshCurrentStaff,
+        { event: 'INSERT', schema: 'public', table: 'waiter_requests', filter: `restaurant_id=eq.${restaurantUuid}` },
+        (payload) => {
+          const activeUser = currentUserRef.current;
+          const rowId = (payload.new as { id?: string } | null)?.id;
+          if (useDirectSupabase && activeUser && rowId) {
+            void directStaff.fetchWaiterCallById(activeUser, rowId).then((req) => {
+              if (req) handleIncomingWaiterCall(req);
+            });
+          } else {
+            refreshQueue();
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'waiter_requests', filter: `restaurant_id=eq.${restaurantUuid}` },
+        (payload) => {
+          const row = payload.new as { id?: string; status?: WaiterCall['status'] } | null;
+          if (row?.id && row.status) {
+            setDb((prev) => ({
+              ...prev,
+              waiterCalls: prev.waiterCalls.map((w) =>
+                w.id === row.id ? { ...w, status: row.status! } : w,
+              ),
+            }));
+          } else {
+            refreshQueue();
+          }
+        },
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'menu_items', filter: `restaurant_id=eq.${restaurantUuid}` },
-        refreshCurrentStaff,
+        scheduleFullRefresh,
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'tables', filter: `restaurant_id=eq.${restaurantUuid}` },
-        refreshCurrentStaff,
+        refreshQueue,
       )
       .subscribe((status) => {
         realtimeSubscribed = status === 'SUBSCRIBED';
         if (status === 'SUBSCRIBED') {
-          refreshCurrentStaff();
+          refreshQueue();
         }
       });
 
     return () => {
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
       window.clearInterval(pollInterval);
-      window.removeEventListener('online', refreshCurrentStaff);
+      window.removeEventListener('online', refreshQueue);
       document.removeEventListener('visibilitychange', onVisibilityOrOnline);
       void staffClient?.removeChannel(channel);
     };
@@ -676,6 +804,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     db.auth.ownerAuthenticated,
     db.settings.restaurantUuid,
     pushToast,
+    refreshLiveQueue,
     refreshManagerWorkspace,
     refreshOwnerWorkspace,
   ]);
@@ -903,27 +1032,41 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
           if (useDirectSupabase) {
             const rpc = await directPublic.placeOrder(payload);
-            const refreshed = await directPublic.resolveQr(tableToken);
-            const createdOrder =
-              refreshed.orders.find((o) => o.id === rpc.order_id) ?? refreshed.orders[0] ?? null;
+            let createdOrder = rpc.order ?? null;
+            let restaurantUuid = rpc.restaurantUuid ?? db.settings.restaurantUuid;
+            let nextTableOrders: Order[] | null = null;
+
+            if (!createdOrder) {
+              const refreshed = await directPublic.resolveQr(tableToken);
+              createdOrder =
+                refreshed.orders.find((o) => o.id === rpc.order_id) ?? refreshed.orders[0] ?? null;
+              restaurantUuid = refreshed.settings.restaurantUuid ?? restaurantUuid;
+              nextTableOrders = refreshed.orders;
+            }
+
             if (!createdOrder) {
               throw new Error('Order could not be confirmed in Supabase.');
             }
-            if (!rpc.deduplicated && refreshed.settings.restaurantUuid) {
-              broadcastRealtime(`restaurant:${refreshed.settings.restaurantUuid}`, 'order:created', {
+            if (!rpc.deduplicated && restaurantUuid) {
+              broadcastRealtime(`restaurant:${restaurantUuid}`, 'order:created', {
                 order: createdOrder,
               });
             }
             setDb((prev) => ({
               ...prev,
-              orders: [
-                ...refreshed.orders,
-                ...prev.orders.filter(
-                  (o) =>
-                    o.tableToken !== tableToken &&
-                    !refreshed.orders.some((no) => no.id === o.id),
-                ),
-              ],
+              orders: nextTableOrders
+                ? [
+                    ...nextTableOrders,
+                    ...prev.orders.filter(
+                      (o) =>
+                        o.tableToken !== tableToken &&
+                        !nextTableOrders.some((no) => no.id === o.id),
+                    ),
+                  ]
+                : [
+                    createdOrder,
+                    ...prev.orders.filter((o) => o.id !== createdOrder.id),
+                  ],
             }));
             clearCart(tableToken);
             pushToast({
@@ -975,6 +1118,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       cartsByTable,
       clearCart,
       db.settings.restaurantId,
+      db.settings.restaurantUuid,
       db.tables,
       pushToast,
     ],
@@ -1171,8 +1315,12 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                 reason,
               })
             ).waiterRequest;
-        if (useDirectSupabase && db.settings.restaurantUuid) {
-          broadcastRealtime(`restaurant:${db.settings.restaurantUuid}`, 'waiter:created', {
+        const targetRestaurantUuid =
+          useDirectSupabase && 'restaurantUuid' in waiterRequest && waiterRequest.restaurantUuid
+            ? waiterRequest.restaurantUuid
+            : db.settings.restaurantUuid;
+        if (useDirectSupabase && targetRestaurantUuid) {
+          broadcastRealtime(`restaurant:${targetRestaurantUuid}`, 'waiter:created', {
             request: waiterRequest,
           });
         }
@@ -1832,13 +1980,32 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
 
       if (useDirectSupabase && db.auth.currentUser) {
-        pushToast({
-          title: 'Backend API required to provision new Auth logins',
-          description:
-            'Add the user in Supabase Auth Dashboard and link them in restaurant_staff, or connect VITE_API_URL.',
-          variant: 'warning',
-        });
-        return false;
+        try {
+          const staffMember = await directStaff.createStaffMember(db.auth.currentUser, payload);
+          setDb((prev) => {
+            const existing = prev.staff ?? [];
+            const exists = existing.some((s) => s.id === staffMember.id);
+            return {
+              ...prev,
+              staff: exists
+                ? existing.map((s) => (s.id === staffMember.id ? staffMember : s))
+                : [...existing, staffMember],
+            };
+          });
+          pushToast({
+            title: `Staff account ready for ${staffMember.email}`,
+            description: `Can now sign in to the ${staffMember.role === 'manager' ? 'Kitchen' : 'Owner'} portal.`,
+            variant: 'success',
+          });
+          return true;
+        } catch (err) {
+          pushToast({
+            title: 'Could not create staff user',
+            description: err instanceof Error ? err.message : undefined,
+            variant: 'error',
+          });
+          return false;
+        }
       }
 
       pushToast({ title: 'Authentication required', variant: 'error' });

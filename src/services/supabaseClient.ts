@@ -57,3 +57,14 @@ export function getPortalFromPathname(pathname: string): SupabasePortal {
   if (pathname.startsWith('/kitchen')) return 'manager';
   return 'public';
 }
+
+export function createEphemeralSupabaseClient(): SupabaseClient | null {
+  if (!isSupabaseConfigured) return null;
+  return createClient(supabaseUrl, supabaseAnonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+}
