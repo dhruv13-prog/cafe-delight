@@ -54,6 +54,7 @@ export const KitchenDashboardPage: React.FC = () => {
     toggleOrderPriority,
     acknowledgeWaiterCall,
     resolveWaiterCall,
+    resolveAllWaiterCalls,
     toggleMenuItemAvailability,
     logoutKitchen,
   } = useTadkaStore();
@@ -543,8 +544,15 @@ export const KitchenDashboardPage: React.FC = () => {
           <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-amber-300">
               <BellRing className="h-4 w-4 animate-bounce" />
-              Waiter &amp; Bill Requests:
+              Waiter &amp; Bill Requests ({activeWaiterCalls.length}):
             </span>
+            <button
+              type="button"
+              onClick={() => void resolveAllWaiterCalls()}
+              className="inline-flex items-center gap-1 rounded-full border border-rose-400/40 bg-rose-500/20 px-3 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-500/30 transition"
+            >
+              <X className="h-3 w-3" /> Clear All
+            </button>
             {activeWaiterCalls.map((call) => (
               <div
                 key={call.id}

@@ -237,6 +237,12 @@ export const publicApi = {
       },
     ),
 
+  confirmLoyaltyPhone: (payload: { qrToken: string; phone: string; subtotal?: number }) =>
+    rawFetch<LoyaltyOtpVerifyResponse>('/api/public/loyalty/confirm-phone', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   sendLoyaltyOtp: (payload: { qrToken: string; phone: string }) =>
     rawFetch<LoyaltyOtpSendResponse>('/api/public/loyalty/send-otp', {
       method: 'POST',
@@ -334,6 +340,13 @@ export const managerApi = {
     rawFetch<{ waiterRequest: { id: string; status: string } }>(
       `/api/manager/waiter-requests/${id}`,
       { method: 'PATCH', body: JSON.stringify({ status }) },
+      true,
+    ),
+
+  resolveAllWaiterRequests: () =>
+    rawFetch<{ clearedCount: number }>(
+      '/api/manager/waiter-requests/resolve-all',
+      { method: 'PATCH' },
       true,
     ),
 

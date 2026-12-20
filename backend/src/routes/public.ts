@@ -5,6 +5,7 @@ import { publicOrderLimiter } from '../middleware/rateLimiter.js';
 import { mapOrderRow, type RawOrderRow } from '../services/orderMapper.js';
 import {
   LoyaltyCheckCouponsSchema,
+  LoyaltyConfirmPhoneSchema,
   LoyaltySendOtpSchema,
   LoyaltyVerifyOtpSchema,
   PlaceQrOrderSchema,
@@ -370,6 +371,28 @@ publicRouter.get('/orders/:token', async (req, res, next) => {
     res.json({
       orders: ((data ?? []) as unknown as RawOrderRow[]).map(mapOrderRow),
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/public/loyalty/confirm-phone
+ * Confirms customer mobile number without generating an OTP and returns
+ * a DB-backed verification token plus eligible loyalty coupons.
+ */
+publicRouter.post('/loyalty/confirm-phone', publicOrderLimiter, async (req, res, next) => {
+  try {
+    const body = LoyaltyConfirmPhoneSchema.parse(req.body);
+    const { data, error } = await supabaseAdmin.rpc('confirm_loyalty_phone', {
+      p_qr_token: body.qrToken,
+      p_phone: body.phone,
+      p_subtotal: body.subtotal,
+    });
+    if (error) {
+      throw new Error(error.message);
+    }
+    res.json(data);
   } catch (err) {
     next(err);
   }

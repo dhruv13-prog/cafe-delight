@@ -502,6 +502,46 @@ managerRouter.get('/waiter-requests', async (req, res, next) => {
   }
 });
 
+/**
+ * PATCH /api/manager/waiter-requests/resolve-all
+ */
+managerRouter.patch('/waiter-requests/resolve-all', async (req, res, next) => {
+  try {
+    const restaurantId = req.staff!.restaurantId;
+
+    const { data, error } = await supabaseAdmin
+      .from('waiter_requests')
+      .update({
+        status: 'resolved',
+        resolved_by: req.staff!.userId,
+      })
+      .eq('restaurant_id', restaurantId)
+      .neq('status', 'resolved')
+      .select('id');
+
+    if (error) throw error;
+
+    const clearedCount = (data ?? []).length;
+
+    await supabaseAdmin.from('audit_logs').insert({
+      restaurant_id: restaurantId,
+      actor_user_id: req.staff!.userId,
+      actor_role: req.staff!.role,
+      action: 'waiter_request.cleared_all',
+      entity_type: 'waiter_request',
+      metadata: { clearedCount },
+    });
+
+    await broadcastRestaurantEvent(`restaurant:${restaurantId}`, 'waiter:cleared', {
+      clearedCount,
+    });
+
+    res.json({ clearedCount });
+  } catch (err) {
+    next(err);
+  }
+});
+
 managerRouter.patch('/waiter-requests/:id', async (req, res, next) => {
   try {
     const body = UpdateWaiterRequestSchema.parse(req.body);

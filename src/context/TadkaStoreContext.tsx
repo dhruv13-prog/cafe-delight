@@ -98,6 +98,11 @@ interface TadkaStoreContextValue {
     expectedCouponId?: string;
   }) => Promise<Order | null>;
   getLoyaltySessionForTable: (tableToken: string) => VerifiedLoyaltySession | null;
+  confirmLoyaltyPhone: (
+    tableToken: string,
+    phone: string,
+    subtotal?: number,
+  ) => Promise<LoyaltyOtpVerifyResponse>;
   sendLoyaltyOtp: (tableToken: string, phone: string) => Promise<LoyaltyOtpSendResponse>;
   verifyLoyaltyOtp: (
     tableToken: string,
@@ -126,6 +131,7 @@ interface TadkaStoreContextValue {
   ) => Promise<void>;
   acknowledgeWaiterCall: (callId: string) => Promise<void>;
   resolveWaiterCall: (callId: string) => Promise<void>;
+  resolveAllWaiterCalls: () => Promise<void>;
 
   // Menu & Category management (Owner)
   addMenuItem: (item: Omit<MenuItem, 'id'>) => Promise<void>;
@@ -748,6 +754,12 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           ),
         }));
       })
+      .on('broadcast', { event: 'waiter:cleared' }, () => {
+        setDb((prev) => ({
+          ...prev,
+          waiterCalls: prev.waiterCalls.map((w) => ({ ...w, status: 'resolved' })),
+        }));
+      })
       .on('broadcast', { event: 'menu:updated' }, scheduleFullRefresh)
       .on(
         'postgres_changes',
@@ -1053,6 +1065,33 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       return next;
     });
   }, []);
+
+  const confirmLoyaltyPhone = useCallback(
+    async (
+      tableToken: string,
+      phone: string,
+      subtotal = 0,
+    ): Promise<LoyaltyOtpVerifyResponse> => {
+      if (!isLiveCloud) {
+        throw new Error('Backend is required for mobile number confirmation.');
+      }
+      const res = useDirectSupabase
+        ? await directPublic.confirmLoyaltyPhone(tableToken, phone, subtotal)
+        : await publicApi.confirmLoyaltyPhone({ qrToken: tableToken, phone, subtotal });
+
+      setLoyaltySessionsByTable((prev) => ({
+        ...prev,
+        [tableToken]: {
+          phone: res.normalizedPhone,
+          verificationToken: res.verificationToken,
+          expiresAt: res.expiresAt,
+          loyalty: res.loyalty ?? null,
+        },
+      }));
+      return res;
+    },
+    [],
+  );
 
   const sendLoyaltyOtp = useCallback(
     async (tableToken: string, phone: string): Promise<LoyaltyOtpSendResponse> => {
@@ -1677,6 +1716,31 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     },
     [db.auth.currentUser, pushToast],
   );
+
+  const resolveAllWaiterCalls = useCallback(async () => {
+    if (!isLiveCloud || (useDirectSupabase && !db.auth.currentUser)) {
+      pushToast({ title: 'Authentication required', variant: 'error' });
+      return;
+    }
+    try {
+      if (useDirectSupabase && db.auth.currentUser) {
+        await directStaff.resolveAllWaiterRequests(db.auth.currentUser);
+      } else {
+        await managerApi.resolveAllWaiterRequests();
+      }
+      setDb((prev) => ({
+        ...prev,
+        waiterCalls: prev.waiterCalls.map((c) => ({ ...c, status: 'resolved' })),
+      }));
+      pushToast({ title: 'Cleared all waiter & bill requests', variant: 'success' });
+    } catch (err) {
+      pushToast({
+        title: 'Could not clear all requests',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'error',
+      });
+    }
+  }, [db.auth.currentUser, pushToast]);
 
   const uploadMenuImage = useCallback(
     async (file: File): Promise<string> => {
@@ -2590,6 +2654,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       clearCart,
       placeOrder,
       getLoyaltySessionForTable,
+      confirmLoyaltyPhone,
       sendLoyaltyOtp,
       verifyLoyaltyOtp,
       checkLoyaltyCoupons,
@@ -2602,6 +2667,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       requestWaiter,
       acknowledgeWaiterCall,
       resolveWaiterCall,
+      resolveAllWaiterCalls,
       addMenuItem,
       updateMenuItem,
       deleteMenuItem,
@@ -2645,6 +2711,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       clearCart,
       placeOrder,
       getLoyaltySessionForTable,
+      confirmLoyaltyPhone,
       sendLoyaltyOtp,
       verifyLoyaltyOtp,
       checkLoyaltyCoupons,
@@ -2657,6 +2724,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       requestWaiter,
       acknowledgeWaiterCall,
       resolveWaiterCall,
+      resolveAllWaiterCalls,
       addMenuItem,
       updateMenuItem,
       deleteMenuItem,

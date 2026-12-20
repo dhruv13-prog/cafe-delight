@@ -166,6 +166,12 @@ export const VerifyGpsLocationSchema = z.object({
   longitude: z.number().finite().min(-180).max(180),
 });
 
+export const LoyaltyConfirmPhoneSchema = z.object({
+  qrToken: z.string().min(4).max(128),
+  phone: z.string().trim().min(10).max(20),
+  subtotal: z.number().nonnegative().max(10_000_000).optional().default(0),
+});
+
 export const LoyaltySendOtpSchema = z.object({
   qrToken: z.string().min(4).max(128),
   phone: z.string().trim().min(10).max(20),

@@ -331,6 +331,21 @@ export const directPublic = {
     return data as { gpsRequired: boolean; authorized: boolean; gpsAuthToken: string | null };
   },
 
+  async confirmLoyaltyPhone(
+    qrToken: string,
+    phone: string,
+    subtotal = 0,
+  ): Promise<LoyaltyOtpVerifyResponse> {
+    const sb = requireClient();
+    const { data, error } = await sb.rpc('confirm_loyalty_phone', {
+      p_qr_token: qrToken,
+      p_phone: phone,
+      p_subtotal: subtotal,
+    });
+    if (error) throw new Error(error.message);
+    return data as LoyaltyOtpVerifyResponse;
+  },
+
   async sendLoyaltyOtp(qrToken: string, phone: string): Promise<LoyaltyOtpSendResponse> {
     const sb = requireClient();
     const { data, error } = await sb.rpc('request_loyalty_phone_otp', {
@@ -702,6 +717,17 @@ export const directStaff = {
       .eq('restaurant_id', user.restaurantId);
     if (error) throw new Error(error.message);
     broadcastRealtime(`restaurant:${user.restaurantId}`, 'waiter:updated', { id, status }, user.role);
+  },
+
+  async resolveAllWaiterRequests(user: AuthUser) {
+    const sb = requireClient(user.role);
+    const { error } = await sb
+      .from('waiter_requests')
+      .update({ status: 'resolved', resolved_by: user.userId })
+      .eq('restaurant_id', user.restaurantId)
+      .neq('status', 'resolved');
+    if (error) throw new Error(error.message);
+    broadcastRealtime(`restaurant:${user.restaurantId}`, 'waiter:cleared', {}, user.role);
   },
 
   async toggleAvailability(

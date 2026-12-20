@@ -37,8 +37,7 @@ export const CustomerCartPage: React.FC = () => {
     removeCartItem,
     placeOrder,
     getLoyaltySessionForTable,
-    sendLoyaltyOtp,
-    verifyLoyaltyOtp,
+    confirmLoyaltyPhone,
     checkLoyaltyCoupons,
     clearLoyaltyVerification,
     pushToast,
@@ -50,11 +49,7 @@ export const CustomerCartPage: React.FC = () => {
   const existingLoyalty = getLoyaltySessionForTable(tableToken);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState(() => existingLoyalty?.phone ?? '');
-  const [otpInput, setOtpInput] = useState('');
-  const [otpChallengeActive, setOtpChallengeActive] = useState(false);
-  const [otpPreviewCode, setOtpPreviewCode] = useState<string | null>(null);
-  const [isSendingOtp, setIsSendingOtp] = useState(false);
-  const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
+  const [isConfirmingPhone, setIsConfirmingPhone] = useState(false);
   const [orderType, setOrderType] = useState<OrderType>('Dine-In');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI');
   const [kitchenNotes, setKitchenNotes] = useState('');
@@ -178,50 +173,16 @@ export const CustomerCartPage: React.FC = () => {
   const tableNumber = qrState.table.number;
   const formattedTableNum = String(tableNumber).padStart(2, '0');
 
-  const handleSendOtp = async () => {
+  const handleConfirmPhone = async () => {
     const clean = customerPhone.trim();
     if (!clean) {
       pushToast({ title: 'Enter mobile number first', variant: 'warning' });
       return;
     }
-    setIsSendingOtp(true);
+    setIsConfirmingPhone(true);
     try {
-      const res = await sendLoyaltyOtp(tableToken, clean);
+      const res = await confirmLoyaltyPhone(tableToken, clean, subtotal);
       setCustomerPhone(res.normalizedPhone);
-      setOtpChallengeActive(true);
-      setOtpPreviewCode(res.otpPreview ?? null);
-      pushToast({
-        title: 'Verification code sent',
-        description:
-          res.deliveryChannel === 'sms'
-            ? `OTP sent to ${res.normalizedPhone}`
-            : `Enter code for ${res.normalizedPhone}`,
-        variant: 'info',
-      });
-    } catch (err) {
-      pushToast({
-        title: 'Could not send OTP',
-        description: err instanceof Error ? err.message : undefined,
-        variant: 'error',
-      });
-    } finally {
-      setIsSendingOtp(false);
-    }
-  };
-
-  const handleVerifyOtp = async () => {
-    const cleanOtp = otpInput.trim();
-    if (cleanOtp.length < 6) {
-      pushToast({ title: 'Enter 6-digit OTP', variant: 'warning' });
-      return;
-    }
-    setIsVerifyingOtp(true);
-    try {
-      const res = await verifyLoyaltyOtp(tableToken, customerPhone, cleanOtp, subtotal);
-      setCustomerPhone(res.normalizedPhone);
-      setOtpChallengeActive(false);
-      setOtpPreviewCode(null);
-      setOtpInput('');
       if (res.loyalty?.bestCoupon) {
         pushToast({
           title: `${res.loyalty.bestCoupon.discountPercent}% Loyalty Discount Applied!`,
@@ -230,26 +191,23 @@ export const CustomerCartPage: React.FC = () => {
         });
       } else {
         pushToast({
-          title: 'Mobile number verified',
+          title: 'Mobile number confirmed',
           variant: 'success',
         });
       }
     } catch (err) {
       pushToast({
-        title: 'OTP verification failed',
+        title: 'Could not confirm mobile number',
         description: err instanceof Error ? err.message : undefined,
         variant: 'error',
       });
     } finally {
-      setIsVerifyingOtp(false);
+      setIsConfirmingPhone(false);
     }
   };
 
   const handleChangePhone = () => {
     clearLoyaltyVerification(tableToken);
-    setOtpChallengeActive(false);
-    setOtpPreviewCode(null);
-    setOtpInput('');
   };
 
   const handleCheckout = async (e: React.FormEvent) => {
@@ -258,8 +216,8 @@ export const CustomerCartPage: React.FC = () => {
 
     if (customerPhone.trim().length > 0 && !isPhoneVerified) {
       pushToast({
-        title: 'Verify mobile number first',
-        description: 'Verify your mobile number via OTP to link loyalty coupons, or clear the field.',
+        title: 'Confirm mobile number first',
+        description: 'Click Confirm next to your mobile number for loyalty rewards, or clear the field.',
         variant: 'warning',
       });
       return;
@@ -464,11 +422,7 @@ export const CustomerCartPage: React.FC = () => {
                         type="tel"
                         value={customerPhone}
                         disabled={isPhoneVerified}
-                        onChange={(e) => {
-                          setCustomerPhone(e.target.value);
-                          setOtpChallengeActive(false);
-                          setOtpPreviewCode(null);
-                        }}
+                        onChange={(e) => setCustomerPhone(e.target.value)}
                         placeholder="10-digit mobile number"
                         className="w-full rounded-xl border border-stone-200 bg-cream-50/50 pl-9 pr-3.5 py-2.5 text-sm focus:border-forest-800 focus:outline-none disabled:bg-stone-100 disabled:text-stone-600"
                       />
@@ -476,7 +430,7 @@ export const CustomerCartPage: React.FC = () => {
                     {isPhoneVerified ? (
                       <div className="flex items-center gap-2">
                         <span className="inline-flex items-center gap-1 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 border border-emerald-200">
-                          <CheckCircle2 className="h-3.5 w-3.5" /> Verified
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Confirmed
                         </span>
                         <button
                           type="button"
@@ -489,41 +443,14 @@ export const CustomerCartPage: React.FC = () => {
                     ) : (
                       <button
                         type="button"
-                        disabled={isSendingOtp || customerPhone.trim().length < 10}
-                        onClick={() => void handleSendOtp()}
+                        disabled={isConfirmingPhone || customerPhone.trim().length < 10}
+                        onClick={() => void handleConfirmPhone()}
                         className="rounded-xl bg-forest-900 px-3.5 py-2.5 text-xs font-bold text-cream-50 transition hover:bg-forest-800 disabled:opacity-45"
                       >
-                        {isSendingOtp ? 'Sending...' : otpChallengeActive ? 'Resend OTP' : 'Verify'}
+                        {isConfirmingPhone ? 'Confirming...' : 'Confirm'}
                       </button>
                     )}
                   </div>
-
-                  {otpChallengeActive && !isPhoneVerified && (
-                    <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 p-2.5">
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={6}
-                        value={otpInput}
-                        onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
-                        placeholder="6-digit OTP"
-                        className="w-32 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-sm font-mono tracking-widest focus:border-forest-800 focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        disabled={isVerifyingOtp || otpInput.trim().length < 6}
-                        onClick={() => void handleVerifyOtp()}
-                        className="rounded-lg bg-espresso-950 px-3 py-1.5 text-xs font-bold text-cream-50 hover:bg-forest-900 disabled:opacity-45"
-                      >
-                        {isVerifyingOtp ? 'Verifying...' : 'Confirm OTP'}
-                      </button>
-                      {otpPreviewCode && (
-                        <span className="ml-auto rounded-md bg-white px-2 py-1 text-[11px] font-mono font-bold text-espresso-950 border border-amber-200">
-                          OTP: {otpPreviewCode}
-                        </span>
-                      )}
-                    </div>
-                  )}
 
                   {isPhoneVerified && !bestCoupon && activeCoupons.length > 0 && (
                     <p className="mt-1.5 text-xs font-semibold text-amber-700">
