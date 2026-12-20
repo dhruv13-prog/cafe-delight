@@ -1,6 +1,9 @@
 import type {
   AuthUser,
   GpsSettings,
+  LoyaltyCouponCheckResponse,
+  LoyaltyOtpSendResponse,
+  LoyaltyOtpVerifyResponse,
   MenuCategoryRecord,
   MenuItem,
   Order,
@@ -8,6 +11,7 @@ import type {
   OrderStatus,
   OrderType,
   OwnerAnalyticsResponse,
+  OwnerCouponStats,
   PaymentMethod,
   PaymentStatus,
   RestaurantSettings,
@@ -205,6 +209,9 @@ export const publicApi = {
     gpsAuthToken?: string;
     customerLat?: number;
     customerLng?: number;
+    customerPhone?: string;
+    loyaltyVerificationToken?: string;
+    expectedCouponId?: string;
     items: Array<{
       menuItemId: string;
       quantity: number;
@@ -229,6 +236,34 @@ export const publicApi = {
         body: JSON.stringify(payload),
       },
     ),
+
+  sendLoyaltyOtp: (payload: { qrToken: string; phone: string }) =>
+    rawFetch<LoyaltyOtpSendResponse>('/api/public/loyalty/send-otp', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  verifyLoyaltyOtp: (payload: {
+    qrToken: string;
+    phone: string;
+    otp: string;
+    subtotal?: number;
+  }) =>
+    rawFetch<LoyaltyOtpVerifyResponse>('/api/public/loyalty/verify-otp', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  checkLoyaltyCoupons: (payload: {
+    qrToken: string;
+    phone: string;
+    verificationToken: string;
+    subtotal: number;
+  }) =>
+    rawFetch<LoyaltyCouponCheckResponse>('/api/public/loyalty/check', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   requestWaiter: (payload: {
     qrToken: string;
@@ -315,6 +350,7 @@ export const ownerApi = {
     rawFetch<{
       settings: RestaurantSettings;
       gpsSettings?: GpsSettings;
+      couponStats?: OwnerCouponStats;
       categories: MenuCategoryRecord[];
       menuItems: MenuItem[];
       tables: TableInfo[];

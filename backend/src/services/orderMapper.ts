@@ -33,6 +33,7 @@ export interface RawOrderRow {
   tax_amount: number | string;
   service_charge_amount: number | string;
   discount_amount: number | string;
+  coupon_code?: string | null;
   total: number | string;
   payment_method: string;
   payment_status: string;
@@ -100,6 +101,7 @@ export function mapOrderRow(row: RawOrderRow) {
     taxAmount: Number(row.tax_amount),
     serviceChargeAmount: Number(row.service_charge_amount ?? 0),
     discountAmount: Number(row.discount_amount ?? 0),
+    couponCode: row.coupon_code ?? undefined,
     total: Number(row.total),
     paymentMethod: row.payment_method,
     paymentStatus: row.payment_status,

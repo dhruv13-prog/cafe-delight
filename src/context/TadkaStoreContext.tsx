@@ -21,6 +21,9 @@ import type {
   AuthUser,
   CartItem,
   GpsSettings,
+  LoyaltyCouponCheckResponse,
+  LoyaltyOtpSendResponse,
+  LoyaltyOtpVerifyResponse,
   MenuItem,
   Order,
   OrderPriority,
@@ -43,6 +46,13 @@ export type CustomerQrLookupState =
   | { status: 'invalid' }
   | { status: 'inactive'; table?: TableInfo }
   | { status: 'error'; message: string };
+
+export interface VerifiedLoyaltySession {
+  phone: string;
+  verificationToken: string;
+  expiresAt: string;
+  loyalty: LoyaltyCouponCheckResponse | null;
+}
 
 interface TadkaStoreContextValue {
   db: TadkaDatabase;
@@ -83,7 +93,25 @@ interface TadkaStoreContextValue {
     paymentMethod: PaymentMethod;
     notes?: string;
     idempotencyKey?: string;
+    customerPhone?: string;
+    loyaltyVerificationToken?: string;
+    expectedCouponId?: string;
   }) => Promise<Order | null>;
+  getLoyaltySessionForTable: (tableToken: string) => VerifiedLoyaltySession | null;
+  sendLoyaltyOtp: (tableToken: string, phone: string) => Promise<LoyaltyOtpSendResponse>;
+  verifyLoyaltyOtp: (
+    tableToken: string,
+    phone: string,
+    otp: string,
+    subtotal?: number,
+  ) => Promise<LoyaltyOtpVerifyResponse>;
+  checkLoyaltyCoupons: (
+    tableToken: string,
+    phone: string,
+    verificationToken: string,
+    subtotal: number,
+  ) => Promise<LoyaltyCouponCheckResponse>;
+  clearLoyaltyVerification: (tableToken: string) => void;
   updateOrderStatus: (orderId: string, status: OrderStatus, note?: string) => Promise<void>;
   toggleOrderItemPrepared: (orderId: string, itemIndex: number) => Promise<void>;
   updateOrderEstimatedMinutes: (orderId: string, minutes: number) => Promise<void>;
@@ -202,6 +230,9 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [db, setDb] = useState<TadkaDatabase>(() => createEmptyDatabase());
 
   const [cartsByTable, setCartsByTable] = useState<Record<string, CartItem[]>>(() => loadCarts());
+  const [loyaltySessionsByTable, setLoyaltySessionsByTable] = useState<
+    Record<string, VerifiedLoyaltySession>
+  >({});
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [isAuthHydrating, setIsAuthHydrating] = useState<boolean>(() => {
     if (useDirectSupabase) {
@@ -267,6 +298,7 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             ...prev,
             settings: data.settings,
             gpsSettings: data.gpsSettings ?? prev.gpsSettings,
+            couponStats: data.couponStats ?? prev.couponStats,
             categories: data.categories,
             menuItems: data.menuItems,
             tables: data.tables,
@@ -1001,6 +1033,104 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setCartsByTable((prev) => ({ ...prev, [tableToken]: [] }));
   }, []);
 
+  const getLoyaltySessionForTable = useCallback(
+    (tableToken: string): VerifiedLoyaltySession | null => {
+      const session = loyaltySessionsByTable[tableToken] ?? null;
+      if (!session) return null;
+      if (new Date(session.expiresAt).getTime() <= Date.now()) {
+        return null;
+      }
+      return session;
+    },
+    [loyaltySessionsByTable],
+  );
+
+  const clearLoyaltyVerification = useCallback((tableToken: string) => {
+    setLoyaltySessionsByTable((prev) => {
+      if (!prev[tableToken]) return prev;
+      const next = { ...prev };
+      delete next[tableToken];
+      return next;
+    });
+  }, []);
+
+  const sendLoyaltyOtp = useCallback(
+    async (tableToken: string, phone: string): Promise<LoyaltyOtpSendResponse> => {
+      if (!isLiveCloud) {
+        throw new Error('Backend is required for mobile number verification.');
+      }
+      if (useDirectSupabase) {
+        return directPublic.sendLoyaltyOtp(tableToken, phone);
+      }
+      return publicApi.sendLoyaltyOtp({ qrToken: tableToken, phone });
+    },
+    [],
+  );
+
+  const verifyLoyaltyOtp = useCallback(
+    async (
+      tableToken: string,
+      phone: string,
+      otp: string,
+      subtotal = 0,
+    ): Promise<LoyaltyOtpVerifyResponse> => {
+      if (!isLiveCloud) {
+        throw new Error('Backend is required for mobile number verification.');
+      }
+      const res = useDirectSupabase
+        ? await directPublic.verifyLoyaltyOtp(tableToken, phone, otp, subtotal)
+        : await publicApi.verifyLoyaltyOtp({ qrToken: tableToken, phone, otp, subtotal });
+
+      setLoyaltySessionsByTable((prev) => ({
+        ...prev,
+        [tableToken]: {
+          phone: res.normalizedPhone,
+          verificationToken: res.verificationToken,
+          expiresAt: res.expiresAt,
+          loyalty: res.loyalty ?? null,
+        },
+      }));
+      return res;
+    },
+    [],
+  );
+
+  const checkLoyaltyCoupons = useCallback(
+    async (
+      tableToken: string,
+      phone: string,
+      verificationToken: string,
+      subtotal: number,
+    ): Promise<LoyaltyCouponCheckResponse> => {
+      if (!isLiveCloud) {
+        throw new Error('Backend is required for loyalty coupon check.');
+      }
+      const res = useDirectSupabase
+        ? await directPublic.checkLoyaltyCoupons(tableToken, phone, verificationToken, subtotal)
+        : await publicApi.checkLoyaltyCoupons({
+            qrToken: tableToken,
+            phone,
+            verificationToken,
+            subtotal,
+          });
+
+      setLoyaltySessionsByTable((prev) => {
+        const existing = prev[tableToken];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [tableToken]: {
+            ...existing,
+            phone: res.normalizedPhone,
+            loyalty: res,
+          },
+        };
+      });
+      return res;
+    },
+    [],
+  );
+
   const placeOrder = useCallback(
     async ({
       tableToken,
@@ -1009,6 +1139,9 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       paymentMethod,
       notes,
       idempotencyKey,
+      customerPhone,
+      loyaltyVerificationToken,
+      expectedCouponId,
     }: {
       tableToken: string;
       customerName: string;
@@ -1016,6 +1149,9 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       paymentMethod: PaymentMethod;
       notes?: string;
       idempotencyKey?: string;
+      customerPhone?: string;
+      loyaltyVerificationToken?: string;
+      expectedCouponId?: string;
     }): Promise<Order | null> => {
       const cart = cartsByTable[tableToken] ?? [];
       if (cart.length === 0) return null;
@@ -1034,6 +1170,9 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             idempotencyKey:
               idempotencyKey ||
               `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            customerPhone: customerPhone?.trim() || undefined,
+            loyaltyVerificationToken: loyaltyVerificationToken?.trim() || undefined,
+            expectedCouponId: expectedCouponId || undefined,
             items: cart.map((line) => ({
               menuItemId: line.menuItemId,
               quantity: line.quantity,
@@ -1163,6 +1302,11 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                   ],
             }));
             clearCart(tableToken);
+            setLoyaltySessionsByTable((prev) => {
+              const existing = prev[tableToken];
+              if (!existing) return prev;
+              return { ...prev, [tableToken]: { ...existing, loyalty: null } };
+            });
             pushToast({
               title: `Order ${rpc.order_number} Placed!`,
               description: 'Saved in Supabase & sent to Kitchen Manager.',
@@ -1206,6 +1350,11 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             ],
           }));
           clearCart(tableToken);
+          setLoyaltySessionsByTable((prev) => {
+            const existing = prev[tableToken];
+            if (!existing) return prev;
+            return { ...prev, [tableToken]: { ...existing, loyalty: null } };
+          });
           pushToast({
             title: `Order ${resp.order.orderNumber} Placed!`,
             description: 'Confirmed and sent straight to the kitchen.',
@@ -2101,16 +2250,28 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const fetchOwnerAnalytics = useCallback(
     async (period: 'daily' | 'weekly' | 'monthly'): Promise<OwnerAnalyticsResponse | null> => {
       if (useDirectSupabase && db.auth.currentUser) {
-        return directStaff.computeAnalyticsFromOrders(db.orders, period);
+        const base = directStaff.computeAnalyticsFromOrders(db.orders, period);
+        const couponStats = await directStaff.fetchOwnerCouponStats(db.auth.currentUser);
+        if (couponStats) {
+          setDb((prev) => ({ ...prev, couponStats }));
+        }
+        return {
+          ...base,
+          couponStats: couponStats ?? db.couponStats,
+        };
       }
       if (!isBackendConfigured) return null;
       try {
-        return await ownerApi.getAnalytics(period);
+        const res = await ownerApi.getAnalytics(period);
+        if (res.couponStats) {
+          setDb((prev) => ({ ...prev, couponStats: res.couponStats }));
+        }
+        return res;
       } catch {
         return null;
       }
     },
-    [db.auth.currentUser, db.orders],
+    [db.auth.currentUser, db.couponStats, db.orders],
   );
 
   const createStaffMember = useCallback(
@@ -2428,6 +2589,11 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       removeCartItem,
       clearCart,
       placeOrder,
+      getLoyaltySessionForTable,
+      sendLoyaltyOtp,
+      verifyLoyaltyOtp,
+      checkLoyaltyCoupons,
+      clearLoyaltyVerification,
       updateOrderStatus,
       toggleOrderItemPrepared,
       updateOrderEstimatedMinutes,
@@ -2478,6 +2644,11 @@ export const TadkaStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       removeCartItem,
       clearCart,
       placeOrder,
+      getLoyaltySessionForTable,
+      sendLoyaltyOtp,
+      verifyLoyaltyOtp,
+      checkLoyaltyCoupons,
+      clearLoyaltyVerification,
       updateOrderStatus,
       toggleOrderItemPrepared,
       updateOrderEstimatedMinutes,

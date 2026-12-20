@@ -49,6 +49,13 @@ export const OwnerAnalyticsPage: React.FC = () => {
   const totalRev = analytics.summary.totalRevenue;
   const completedCnt = analytics.summary.completedOrders;
   const cancelledCnt = analytics.summary.cancelledOrders;
+  const couponStats = analytics.couponStats ?? db.couponStats ?? {
+    couponsGenerated: 0,
+    couponsActive: 0,
+    couponsRedeemed: 0,
+    couponsExpired: 0,
+    totalDiscountGranted: 0,
+  };
 
   return (
     <div className="space-y-6">
@@ -107,6 +114,34 @@ export const OwnerAnalyticsPage: React.FC = () => {
           </p>
           <p className="mt-1 text-xs text-stone-500">
             {analytics.summary.activeOrders} active in kitchen right now
+          </p>
+        </div>
+      </div>
+
+      {/* Loyalty Coupon Metrics */}
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div className="rounded-2xl border border-stone-200 bg-white p-5">
+          <p className="text-xs font-semibold text-stone-500">Coupons Generated</p>
+          <p className="mt-2 text-2xl font-extrabold text-charcoal-950">
+            {couponStats.couponsGenerated}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-stone-200 bg-white p-5">
+          <p className="text-xs font-semibold text-stone-500">Coupons Redeemed</p>
+          <p className="mt-2 text-2xl font-extrabold text-emerald-700">
+            {couponStats.couponsRedeemed}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-stone-200 bg-white p-5">
+          <p className="text-xs font-semibold text-stone-500">Coupons Expired</p>
+          <p className="mt-2 text-2xl font-extrabold text-amber-700">
+            {couponStats.couponsExpired}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-stone-200 bg-white p-5">
+          <p className="text-xs font-semibold text-stone-500">Total Discount Granted</p>
+          <p className="mt-2 text-2xl font-extrabold text-forest-900">
+            {formatCurrency(couponStats.totalDiscountGranted, db.settings.currencySymbol)}
           </p>
         </div>
       </div>

@@ -48,6 +48,7 @@ const ORDER_SELECT = `
   tax_amount,
   service_charge_amount,
   discount_amount,
+  coupon_code,
   total,
   payment_method,
   payment_status,
@@ -95,6 +96,7 @@ ownerRouter.get('/bootstrap', async (req, res, next) => {
       waiterRes,
       staffRes,
       gpsRes,
+      couponStatsRes,
     ] = await Promise.all([
       supabaseAdmin.from('restaurants').select('*').eq('id', restaurantId).single(),
       supabaseAdmin
@@ -139,6 +141,9 @@ ownerRouter.get('/bootstrap', async (req, res, next) => {
         .select('gps_enabled, gps_radius_metres, updated_at')
         .eq('restaurant_id', restaurantId)
         .maybeSingle(),
+      supabaseAdmin.rpc('owner_get_coupon_analytics', {
+        p_restaurant_id: restaurantId,
+      }),
     ]);
 
     if (restRes.error) throw restRes.error;
@@ -300,9 +305,26 @@ ownerRouter.get('/bootstrap', async (req, res, next) => {
       updatedAt: gpsRes.data?.updated_at ?? undefined,
     };
 
+    const couponStats = couponStatsRes.error
+      ? {
+          couponsGenerated: 0,
+          couponsActive: 0,
+          couponsRedeemed: 0,
+          couponsExpired: 0,
+          totalDiscountGranted: 0,
+        }
+      : (couponStatsRes.data as {
+          couponsGenerated: number;
+          couponsActive: number;
+          couponsRedeemed: number;
+          couponsExpired: number;
+          totalDiscountGranted: number;
+        });
+
     res.json({
       settings,
       gpsSettings,
+      couponStats,
       categories,
       menuItems,
       tables,
@@ -327,14 +349,20 @@ ownerRouter.get('/analytics', async (req, res, next) => {
         ? req.query.period
         : 'weekly';
 
-    const { data: ordersData, error } = await supabaseAdmin
-      .from('orders')
-      .select(
-        'id, status, total, payment_method, payment_status, created_at, order_items(menu_item_id, item_name, quantity, unit_price)',
-      )
-      .eq('restaurant_id', restaurantId)
-      .order('created_at', { ascending: false })
-      .limit(2000);
+    const [{ data: ordersData, error }, { data: couponStatsData, error: couponStatsErr }] =
+      await Promise.all([
+        supabaseAdmin
+          .from('orders')
+          .select(
+            'id, status, total, payment_method, payment_status, created_at, order_items(menu_item_id, item_name, quantity, unit_price)',
+          )
+          .eq('restaurant_id', restaurantId)
+          .order('created_at', { ascending: false })
+          .limit(2000),
+        supabaseAdmin.rpc('owner_get_coupon_analytics', {
+          p_restaurant_id: restaurantId,
+        }),
+      ]);
 
     if (error) throw error;
 
@@ -450,6 +478,15 @@ ownerRouter.get('/analytics', async (req, res, next) => {
       bestSelling: Array.from(bestMap.values())
         .sort((a, b) => b.rev - a.rev)
         .slice(0, 8),
+      couponStats: couponStatsErr
+        ? {
+            couponsGenerated: 0,
+            couponsActive: 0,
+            couponsRedeemed: 0,
+            couponsExpired: 0,
+            totalDiscountGranted: 0,
+          }
+        : couponStatsData,
     });
   } catch (err) {
     next(err);
@@ -465,37 +502,19 @@ ownerRouter.patch('/orders/:id/payment', async (req, res, next) => {
     const restaurantId = req.staff!.restaurantId;
     const orderId = req.params.id;
 
-    const { data, error } = await supabaseAdmin
-      .from('orders')
-      .update({ payment_status: body.paymentStatus })
-      .eq('id', orderId)
-      .eq('restaurant_id', restaurantId)
-      .select('id, payment_status')
-      .maybeSingle();
-
-    if (error) throw error;
-    if (!data) throw new HttpError(404, 'Order not found.');
-
-    await supabaseAdmin
-      .from('payments')
-      .update({
-        status: body.paymentStatus,
-        paid_at: body.paymentStatus === 'Paid' ? new Date().toISOString() : null,
-      })
-      .eq('order_id', orderId)
-      .eq('restaurant_id', restaurantId);
-
-    await supabaseAdmin.from('audit_logs').insert({
-      restaurant_id: restaurantId,
-      actor_user_id: req.staff!.userId,
-      actor_role: 'owner',
-      action: 'order.payment_updated',
-      entity_type: 'order',
-      entity_id: orderId,
-      metadata: { paymentStatus: body.paymentStatus },
+    const { data, error } = await supabaseAdmin.rpc('update_order_payment_status_atomic', {
+      p_restaurant_id: restaurantId,
+      p_order_id: orderId,
+      p_payment_status: body.paymentStatus,
+      p_actor_id: req.staff!.userId,
+      p_actor_role: 'owner',
     });
 
-    res.json({ id: data.id, paymentStatus: data.payment_status });
+    if (error) throw new Error(error.message);
+    if (!data) throw new HttpError(404, 'Order not found.');
+
+    const updated = data as { id: string; payment_status: string };
+    res.json({ id: updated.id, paymentStatus: updated.payment_status });
   } catch (err) {
     next(err);
   }

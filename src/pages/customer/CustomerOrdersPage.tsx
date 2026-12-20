@@ -329,6 +329,12 @@ export const CustomerOrdersPage: React.FC = () => {
                           </span>
                         </div>
                       ))}
+                      {order.discountAmount > 0 && (
+                        <div className="border-t border-stone-200 pt-2 flex justify-between text-xs font-semibold text-emerald-700">
+                          <span>Loyalty Coupon Discount</span>
+                          <span>-{formatCurrency(order.discountAmount, db.settings.currencySymbol)}</span>
+                        </div>
+                      )}
                       <div className="border-t border-stone-200 pt-2.5 flex justify-between text-sm font-extrabold text-espresso-950">
                         <span>Total ({order.paymentMethod} • {order.paymentStatus})</span>
                         <span>{formatCurrency(order.total, db.settings.currencySymbol)}</span>
@@ -374,6 +380,12 @@ export const CustomerOrdersPage: React.FC = () => {
                     {order.cancellationReason && (
                       <p className="mt-1 text-xs text-rose-700">
                         Reason: {order.cancellationReason}
+                      </p>
+                    )}
+                    {order.status === 'completed' && order.earnedCoupon && (
+                      <p className="mt-1 text-xs font-semibold text-emerald-700">
+                        Next-Order Reward: {order.earnedCoupon.discountPercent}% OFF (min{' '}
+                        {formatCurrency(order.earnedCoupon.minOrderAmount, db.settings.currencySymbol)})
                       </p>
                     )}
                   </div>

@@ -77,6 +77,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               {formatCurrency(order.subtotal, settings.currencySymbol)}
             </span>
           </div>
+          {order.discountAmount > 0 && (
+            <div className="flex justify-between font-semibold text-emerald-700">
+              <span>Loyalty Discount{order.couponCode ? ` (${order.couponCode})` : ''}</span>
+              <span className="font-mono">
+                -{formatCurrency(order.discountAmount, settings.currencySymbol)}
+              </span>
+            </div>
+          )}
           <div className="flex justify-between text-stone-600">
             <span>GST ({settings.taxRatePercent}%)</span>
             <span className="font-mono">

@@ -28,7 +28,7 @@ export type OrderStatus =
 export type OrderType = 'Dine-In' | 'Takeaway';
 export type OrderPriority = 'normal' | 'rush';
 export type PaymentMethod = 'UPI' | 'Card' | 'Cash' | 'Apple Pay';
-export type PaymentStatus = 'Paid' | 'Pending' | 'Refunded';
+export type PaymentStatus = 'Paid' | 'Pending' | 'Refunded' | 'Failed';
 
 export interface CustomizationChoice {
   id: string;
@@ -120,6 +120,13 @@ export interface Order {
   taxAmount: number;
   serviceChargeAmount?: number;
   discountAmount: number;
+  couponCode?: string;
+  earnedCoupon?: {
+    discountPercent: number;
+    minOrderAmount: number;
+    status: 'active' | 'redeemed' | 'expired';
+    expiresAt: string;
+  } | null;
   total: number;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
@@ -204,6 +211,49 @@ export interface StaffMember {
   createdAt: string;
 }
 
+export interface LoyaltyCouponSummary {
+  id: string;
+  couponCode: string;
+  discountPercent: number;
+  minOrderAmount: number;
+  originalOrderAmount: number;
+  status: 'active' | 'redeemed' | 'expired';
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface LoyaltyOtpSendResponse {
+  challengeId: string;
+  normalizedPhone: string;
+  expiresAt: string;
+  deliveryChannel: 'sms' | 'in_app_otp';
+  otpPreview?: string | null;
+}
+
+export interface LoyaltyCouponCheckResponse {
+  normalizedPhone: string;
+  subtotal: number;
+  discountAmount: number;
+  bestCoupon: LoyaltyCouponSummary | null;
+  activeCoupons: LoyaltyCouponSummary[];
+}
+
+export interface LoyaltyOtpVerifyResponse {
+  verified: boolean;
+  normalizedPhone: string;
+  verificationToken: string;
+  expiresAt: string;
+  loyalty?: LoyaltyCouponCheckResponse;
+}
+
+export interface OwnerCouponStats {
+  couponsGenerated: number;
+  couponsActive: number;
+  couponsRedeemed: number;
+  couponsExpired: number;
+  totalDiscountGranted: number;
+}
+
 export interface OwnerAnalyticsResponse {
   summary: {
     totalRevenue: number;
@@ -216,6 +266,7 @@ export interface OwnerAnalyticsResponse {
   series: Array<{ label: string; revenue: number; orders: number }>;
   paymentBreakdown: Array<{ name: string; value: number }>;
   bestSelling: Array<{ name: string; qty: number; rev: number }>;
+  couponStats?: OwnerCouponStats;
 }
 
 export interface DailyRevenuePoint {
@@ -252,6 +303,7 @@ export interface AuthState {
 export interface TadkaDatabase {
   settings: RestaurantSettings;
   gpsSettings?: GpsSettings;
+  couponStats?: OwnerCouponStats;
   categories?: MenuCategoryRecord[];
   menuItems: MenuItem[];
   tables: TableInfo[];

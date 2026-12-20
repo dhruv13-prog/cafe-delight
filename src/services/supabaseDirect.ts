@@ -1,6 +1,9 @@
 import type {
   AuthUser,
   GpsSettings,
+  LoyaltyCouponCheckResponse,
+  LoyaltyOtpSendResponse,
+  LoyaltyOtpVerifyResponse,
   MenuCategoryRecord,
   MenuItem,
   Order,
@@ -8,6 +11,7 @@ import type {
   OrderStatus,
   OrderType,
   OwnerAnalyticsResponse,
+  OwnerCouponStats,
   PaymentMethod,
   PaymentStatus,
   RestaurantSettings,
@@ -100,6 +104,7 @@ function mapSupabaseOrderRow(row: Record<string, unknown>, slug: string): Order 
     taxAmount: Number(row.tax_amount),
     serviceChargeAmount: Number(row.service_charge_amount ?? 0),
     discountAmount: Number(row.discount_amount ?? 0),
+    couponCode: (row.coupon_code as string | null) ?? undefined,
     total: Number(row.total),
     paymentMethod: (row.payment_method as PaymentMethod) ?? 'UPI',
     paymentStatus: (row.payment_status as PaymentStatus) ?? 'Pending',
@@ -114,7 +119,7 @@ function mapSupabaseOrderRow(row: Record<string, unknown>, slug: string): Order 
 const ORDER_SELECT = `
   id, restaurant_id, table_id, qr_session_id, order_number, customer_name,
   order_type, status, priority, subtotal, tax_amount, service_charge_amount,
-  discount_amount, total, payment_method, payment_status, estimated_minutes,
+  discount_amount, coupon_code, total, payment_method, payment_status, estimated_minutes,
   kitchen_note, cancellation_reason, created_at, updated_at,
   tables ( table_number, label ),
   qr_sessions ( token ),
@@ -273,6 +278,9 @@ export const directPublic = {
     gpsAuthToken?: string;
     customerLat?: number;
     customerLng?: number;
+    customerPhone?: string;
+    loyaltyVerificationToken?: string;
+    expectedCouponId?: string;
     items: Array<{
       menuItemId: string;
       quantity: number;
@@ -292,6 +300,9 @@ export const directPublic = {
       p_gps_auth_token: payload.gpsAuthToken ?? null,
       p_customer_lat: payload.customerLat ?? null,
       p_customer_lng: payload.customerLng ?? null,
+      p_customer_phone: payload.customerPhone ?? null,
+      p_loyalty_verification_token: payload.loyaltyVerificationToken ?? null,
+      p_expected_coupon_id: payload.expectedCouponId ?? null,
     });
     if (error) throw new Error(error.message);
     return data as {
@@ -320,6 +331,61 @@ export const directPublic = {
     return data as { gpsRequired: boolean; authorized: boolean; gpsAuthToken: string | null };
   },
 
+  async sendLoyaltyOtp(qrToken: string, phone: string): Promise<LoyaltyOtpSendResponse> {
+    const sb = requireClient();
+    const { data, error } = await sb.rpc('request_loyalty_phone_otp', {
+      p_qr_token: qrToken,
+      p_phone: phone,
+      p_return_preview: true,
+    });
+    if (error) throw new Error(error.message);
+    return data as LoyaltyOtpSendResponse;
+  },
+
+  async verifyLoyaltyOtp(
+    qrToken: string,
+    phone: string,
+    otp: string,
+    subtotal = 0,
+  ): Promise<LoyaltyOtpVerifyResponse> {
+    const sb = requireClient();
+    const { data, error } = await sb.rpc('verify_loyalty_phone_otp', {
+      p_qr_token: qrToken,
+      p_phone: phone,
+      p_otp: otp,
+    });
+    if (error) throw new Error(error.message);
+    const verified = data as LoyaltyOtpVerifyResponse;
+    const { data: loyaltyData, error: loyaltyErr } = await sb.rpc('check_loyalty_coupons', {
+      p_qr_token: qrToken,
+      p_phone: verified.normalizedPhone,
+      p_verification_token: verified.verificationToken,
+      p_subtotal: subtotal,
+    });
+    if (loyaltyErr) throw new Error(loyaltyErr.message);
+    return {
+      ...verified,
+      loyalty: loyaltyData as LoyaltyCouponCheckResponse,
+    };
+  },
+
+  async checkLoyaltyCoupons(
+    qrToken: string,
+    phone: string,
+    verificationToken: string,
+    subtotal: number,
+  ): Promise<LoyaltyCouponCheckResponse> {
+    const sb = requireClient();
+    const { data, error } = await sb.rpc('check_loyalty_coupons', {
+      p_qr_token: qrToken,
+      p_phone: phone,
+      p_verification_token: verificationToken,
+      p_subtotal: subtotal,
+    });
+    if (error) throw new Error(error.message);
+    return data as LoyaltyCouponCheckResponse;
+  },
+
   async requestWaiter(
     token: string,
     requestType: 'waiter' | 'bill' | 'water' | 'cutlery' | 'other',
@@ -341,7 +407,7 @@ export const directStaff = {
     const sb = requireClient(user.role);
     const rid = user.restaurantId;
 
-    const [restRes, setRes, catRes, menuRes, tblRes, ordRes, wcRes, staffRes, gpsRes] = await Promise.all([
+    const [restRes, setRes, catRes, menuRes, tblRes, ordRes, wcRes, staffRes, gpsRes, couponRes] = await Promise.all([
       sb.from('restaurants').select('*').eq('id', rid).single(),
       sb.from('restaurant_settings').select('*').eq('restaurant_id', rid).single(),
       sb.from('menu_categories').select('*').eq('restaurant_id', rid).order('sort_order', { ascending: true }),
@@ -354,6 +420,9 @@ export const directStaff = {
         : Promise.resolve({ data: [], error: null }),
       user.role === 'owner'
         ? sb.rpc('owner_get_gps_settings')
+        : Promise.resolve({ data: null, error: null }),
+      user.role === 'owner'
+        ? sb.rpc('owner_get_coupon_analytics', { p_restaurant_id: rid })
         : Promise.resolve({ data: null, error: null }),
     ]);
 
@@ -494,7 +563,28 @@ export const directStaff = {
         ? ((gpsRes.data as GpsSettings | null) ?? { gpsEnabled: false, gpsRadiusMetres: 100 })
         : undefined;
 
-    return { settings, gpsSettings, categories, menuItems, tables, orders, waiterCalls, staff };
+    const couponStats: OwnerCouponStats | undefined =
+      user.role === 'owner'
+        ? ((couponRes.data as OwnerCouponStats | null) ?? {
+            couponsGenerated: 0,
+            couponsActive: 0,
+            couponsRedeemed: 0,
+            couponsExpired: 0,
+            totalDiscountGranted: 0,
+          })
+        : undefined;
+
+    return {
+      settings,
+      gpsSettings,
+      couponStats,
+      categories,
+      menuItems,
+      tables,
+      orders,
+      waiterCalls,
+      staff,
+    };
   },
 
   async updateOrderStatus(
@@ -635,20 +725,14 @@ export const directStaff = {
 
   async updateOrderPayment(user: AuthUser, orderId: string, paymentStatus: PaymentStatus) {
     const sb = requireClient(user.role);
-    const { error } = await sb
-      .from('orders')
-      .update({ payment_status: paymentStatus })
-      .eq('id', orderId)
-      .eq('restaurant_id', user.restaurantId);
+    const { error } = await sb.rpc('update_order_payment_status_atomic', {
+      p_restaurant_id: user.restaurantId,
+      p_order_id: orderId,
+      p_payment_status: paymentStatus,
+      p_actor_id: user.userId,
+      p_actor_role: user.role,
+    });
     if (error) throw new Error(error.message);
-    await sb
-      .from('payments')
-      .update({
-        status: paymentStatus,
-        paid_at: paymentStatus === 'Paid' ? new Date().toISOString() : null,
-      })
-      .eq('order_id', orderId)
-      .eq('restaurant_id', user.restaurantId);
     broadcastRealtime(
       `restaurant:${user.restaurantId}`,
       'order:payment_updated',
@@ -658,6 +742,16 @@ export const directStaff = {
       },
       user.role,
     );
+  },
+
+  async fetchOwnerCouponStats(user: AuthUser): Promise<OwnerCouponStats | null> {
+    if (user.role !== 'owner') return null;
+    const sb = requireClient(user.role);
+    const { data, error } = await sb.rpc('owner_get_coupon_analytics', {
+      p_restaurant_id: user.restaurantId,
+    });
+    if (error) return null;
+    return data as OwnerCouponStats;
   },
 
   async uploadMenuImage(user: AuthUser, file: File): Promise<string> {

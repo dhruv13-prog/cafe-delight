@@ -3,7 +3,14 @@ import { broadcastRestaurantEvent, supabaseAdmin } from '../config/supabase.js';
 import { HttpError } from '../middleware/errorHandler.js';
 import { publicOrderLimiter } from '../middleware/rateLimiter.js';
 import { mapOrderRow, type RawOrderRow } from '../services/orderMapper.js';
-import { PlaceQrOrderSchema, VerifyGpsLocationSchema, WaiterRequestSchema } from '../validators/schemas.js';
+import {
+  LoyaltyCheckCouponsSchema,
+  LoyaltySendOtpSchema,
+  LoyaltyVerifyOtpSchema,
+  PlaceQrOrderSchema,
+  VerifyGpsLocationSchema,
+  WaiterRequestSchema,
+} from '../validators/schemas.js';
 
 export const publicRouter = Router();
 
@@ -147,6 +154,7 @@ const ORDER_SELECT = `
   tax_amount,
   service_charge_amount,
   discount_amount,
+  coupon_code,
   total,
   payment_method,
   payment_status,
@@ -368,6 +376,122 @@ publicRouter.get('/orders/:token', async (req, res, next) => {
 });
 
 /**
+ * POST /api/public/loyalty/send-otp
+ * Generates a salted, server-hashed 6-digit OTP for verifying customer mobile ownership.
+ */
+publicRouter.post('/loyalty/send-otp', publicOrderLimiter, async (req, res, next) => {
+  try {
+    const body = LoyaltySendOtpSchema.parse(req.body);
+    const hasSmsGateway = Boolean(process.env.SMS_WEBHOOK_URL?.trim());
+    const { data, error } = await supabaseAdmin.rpc('request_loyalty_phone_otp', {
+      p_qr_token: body.qrToken,
+      p_phone: body.phone,
+      p_return_preview: true,
+    });
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    const challenge = data as {
+      challengeId: string;
+      normalizedPhone: string;
+      expiresAt: string;
+      deliveryChannel: 'sms' | 'in_app_otp';
+      otpPreview?: string | null;
+    };
+
+    if (hasSmsGateway && process.env.SMS_WEBHOOK_URL && challenge.otpPreview) {
+      await fetch(process.env.SMS_WEBHOOK_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: challenge.normalizedPhone,
+          otp: challenge.otpPreview,
+          challengeId: challenge.challengeId,
+        }),
+      });
+    }
+
+    res.json({
+      challengeId: challenge.challengeId,
+      normalizedPhone: challenge.normalizedPhone,
+      expiresAt: challenge.expiresAt,
+      deliveryChannel: challenge.deliveryChannel,
+      otpPreview: hasSmsGateway ? undefined : (challenge.otpPreview ?? undefined),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/public/loyalty/verify-otp
+ * Verifies OTP and returns a DB-backed phone verification token plus eligible loyalty coupons.
+ */
+publicRouter.post('/loyalty/verify-otp', publicOrderLimiter, async (req, res, next) => {
+  try {
+    const body = LoyaltyVerifyOtpSchema.parse(req.body);
+    const { data: verifyData, error: verifyErr } = await supabaseAdmin.rpc(
+      'verify_loyalty_phone_otp',
+      {
+        p_qr_token: body.qrToken,
+        p_phone: body.phone,
+        p_otp: body.otp,
+      },
+    );
+    if (verifyErr) {
+      throw new Error(verifyErr.message);
+    }
+
+    const verified = verifyData as {
+      verified: boolean;
+      normalizedPhone: string;
+      verificationToken: string;
+      expiresAt: string;
+    };
+
+    const { data: couponData, error: couponErr } = await supabaseAdmin.rpc('check_loyalty_coupons', {
+      p_qr_token: body.qrToken,
+      p_phone: verified.normalizedPhone,
+      p_verification_token: verified.verificationToken,
+      p_subtotal: body.subtotal,
+    });
+    if (couponErr) {
+      throw new Error(couponErr.message);
+    }
+
+    res.json({
+      ...verified,
+      loyalty: couponData,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/public/loyalty/check
+ * Checks unused, unexpired coupons and selects the best eligible coupon for the verified phone.
+ */
+publicRouter.post('/loyalty/check', publicOrderLimiter, async (req, res, next) => {
+  try {
+    const body = LoyaltyCheckCouponsSchema.parse(req.body);
+    const { data, error } = await supabaseAdmin.rpc('check_loyalty_coupons', {
+      p_qr_token: body.qrToken,
+      p_phone: body.phone,
+      p_verification_token: body.verificationToken,
+      p_subtotal: body.subtotal,
+    });
+    if (error) {
+      throw new Error(error.message);
+    }
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
  * POST /api/public/verify-gps
  * Verifies customer coordinates against restaurant GPS radius on the backend
  * without exposing owner GPS configuration.
@@ -413,6 +537,9 @@ publicRouter.post('/orders', publicOrderLimiter, async (req, res, next) => {
       p_gps_auth_token: body.gpsAuthToken ?? null,
       p_customer_lat: body.customerLat ?? null,
       p_customer_lng: body.customerLng ?? null,
+      p_customer_phone: body.customerPhone ?? null,
+      p_loyalty_verification_token: body.loyaltyVerificationToken ?? null,
+      p_expected_coupon_id: body.expectedCouponId ?? null,
     });
 
     if (rpcErr) {

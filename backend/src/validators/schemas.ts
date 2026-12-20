@@ -18,6 +18,9 @@ export const PlaceQrOrderSchema = z.object({
   gpsAuthToken: z.string().min(8).max(128).optional(),
   customerLat: z.number().finite().min(-90).max(90).optional(),
   customerLng: z.number().finite().min(-180).max(180).optional(),
+  customerPhone: z.string().trim().min(10).max(20).optional(),
+  loyaltyVerificationToken: z.string().trim().min(16).max(128).optional(),
+  expectedCouponId: z.string().uuid().optional(),
   items: z
     .array(
       z.object({
@@ -60,7 +63,7 @@ export const UpdateOrderEtaSchema = z.object({
 });
 
 export const UpdateOrderPaymentSchema = z.object({
-  paymentStatus: z.enum(['Paid', 'Pending', 'Refunded']),
+  paymentStatus: z.enum(['Paid', 'Pending', 'Refunded', 'Failed']),
 });
 
 export const UpdateWaiterRequestSchema = z.object({
@@ -161,4 +164,23 @@ export const VerifyGpsLocationSchema = z.object({
   qrToken: z.string().min(4).max(128),
   latitude: z.number().finite().min(-90).max(90),
   longitude: z.number().finite().min(-180).max(180),
+});
+
+export const LoyaltySendOtpSchema = z.object({
+  qrToken: z.string().min(4).max(128),
+  phone: z.string().trim().min(10).max(20),
+});
+
+export const LoyaltyVerifyOtpSchema = z.object({
+  qrToken: z.string().min(4).max(128),
+  phone: z.string().trim().min(10).max(20),
+  otp: z.string().trim().min(6).max(8),
+  subtotal: z.number().nonnegative().max(10_000_000).optional().default(0),
+});
+
+export const LoyaltyCheckCouponsSchema = z.object({
+  qrToken: z.string().min(4).max(128),
+  phone: z.string().trim().min(10).max(20),
+  verificationToken: z.string().trim().min(16).max(128),
+  subtotal: z.number().nonnegative().max(10_000_000).optional().default(0),
 });
