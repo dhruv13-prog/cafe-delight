@@ -68,8 +68,8 @@ function mapSupabaseOrderRow(row: Record<string, unknown>, slug: string): Order 
     id: String(row.id),
     restaurantId: slug,
     orderNumber: String(row.order_number),
-    tableId: String(row.table_id),
-    tableNumber: Number(tables?.table_number ?? 0),
+    tableId: row.table_id ? String(row.table_id) : '',
+    tableNumber: Number(tables?.table_number ?? row.table_number ?? 0),
     tableToken: String(qr?.token ?? ''),
     customerName: String(row.customer_name ?? 'Table Guest'),
     orderType: (row.order_type as OrderType) ?? 'Dine-In',
@@ -117,7 +117,7 @@ function mapSupabaseOrderRow(row: Record<string, unknown>, slug: string): Order 
 }
 
 const ORDER_SELECT = `
-  id, restaurant_id, table_id, qr_session_id, order_number, customer_name,
+  id, restaurant_id, table_id, table_number, qr_session_id, order_number, customer_name,
   order_type, status, priority, subtotal, tax_amount, service_charge_amount,
   discount_amount, coupon_code, total, payment_method, payment_status, estimated_minutes,
   kitchen_note, cancellation_reason, created_at, updated_at,
@@ -989,7 +989,7 @@ export const directStaff = {
       .delete()
       .eq('id', id)
       .eq('restaurant_id', user.restaurantId);
-    if (error) throw new Error('Cannot delete a table with existing orders.');
+    if (error) throw new Error(error.message);
   },
 
   async regenerateQr(user: AuthUser, tableId: string, tableNumber: number) {

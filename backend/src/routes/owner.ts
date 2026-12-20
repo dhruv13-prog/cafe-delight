@@ -38,6 +38,7 @@ const ORDER_SELECT = `
   id,
   restaurant_id,
   table_id,
+  table_number,
   qr_session_id,
   order_number,
   customer_name,
@@ -1095,13 +1096,16 @@ ownerRouter.patch('/tables/:id', async (req, res, next) => {
 
 ownerRouter.delete('/tables/:id', async (req, res, next) => {
   try {
-    const { error } = await supabaseAdmin
+    const { data, error } = await supabaseAdmin
       .from('tables')
       .delete()
       .eq('id', req.params.id)
-      .eq('restaurant_id', req.staff!.restaurantId);
-    if (error) {
-      throw new HttpError(409, 'Cannot delete a table that has historical orders. Deactivate it instead.');
+      .eq('restaurant_id', req.staff!.restaurantId)
+      .select('id')
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) {
+      throw new HttpError(404, 'Table not found.');
     }
     res.json({ ok: true });
   } catch (err) {

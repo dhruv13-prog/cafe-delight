@@ -145,6 +145,7 @@ const ORDER_SELECT = `
   id,
   restaurant_id,
   table_id,
+  table_number,
   qr_session_id,
   order_number,
   customer_name,

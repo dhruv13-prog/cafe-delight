@@ -22,7 +22,8 @@ export function generateSecureToken(slug: string, tableNumber: number): string {
 export interface RawOrderRow {
   id: string;
   restaurant_id: string;
-  table_id: string;
+  table_id: string | null;
+  table_number?: number | null;
   qr_session_id: string | null;
   order_number: string;
   customer_name: string;
@@ -68,8 +69,8 @@ export function mapOrderRow(row: RawOrderRow) {
     id: row.id,
     restaurantId: row.restaurant_id,
     orderNumber: row.order_number,
-    tableId: row.table_id,
-    tableNumber: row.tables?.table_number ?? 0,
+    tableId: row.table_id ?? '',
+    tableNumber: row.tables?.table_number ?? row.table_number ?? 0,
     tableToken: row.qr_sessions?.token ?? '',
     customerName: row.customer_name,
     orderType: row.order_type,
